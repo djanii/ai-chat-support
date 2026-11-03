@@ -1,0 +1,20 @@
+# Environment variables
+.env
+.env.*
+
+# Dependencies
+node_modules/
+
+# Uploaded files
+apps/backend/uploads/
+
+# Build output
+dist/
+apps/backend/dist/
+.next/
+
+# Logs
+*.log
+
+# IDE
+.vscode/
