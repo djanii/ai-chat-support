@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Controller,
   Get,
+  Param,
   ParseUUIDPipe,
   Post,
   Query,
@@ -19,12 +20,16 @@ import { extname, join } from 'node:path';
 
 import { randomUUID } from 'node:crypto';
 import { DocumentsService } from './documents.service.js';
+import { DocumentProcessingService } from './document-processing.service.js';
 
 const uploadDirectory = join(process.cwd(), 'uploads');
 
 @Controller('documents')
 export class DocumentsController {
-  constructor(private readonly documentsService: DocumentsService) {}
+  constructor(
+    private readonly documentsService: DocumentsService,
+    private readonly documentProcessingService: DocumentProcessingService,
+  ) {}
 
   @Post()
   @UseInterceptors(
@@ -83,5 +88,21 @@ export class DocumentsController {
     userId: string,
   ) {
     return this.documentsService.findAllByUser(userId);
+  }
+
+  @Get(':id/extract')
+  async extractDocument(@Param('id', ParseUUIDPipe) id: string) {
+    const document = await this.documentsService.findById(id);
+
+    const text = await this.documentProcessingService.extractText(
+      document.storage_key,
+      document.mime_type,
+    );
+
+    return {
+      documentId: document.id,
+      filename: document.filename,
+      text,
+    };
   }
 }

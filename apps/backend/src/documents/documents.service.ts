@@ -79,4 +79,21 @@ export class DocumentsService {
 
     return result.rows;
   }
+
+  async findById(id: string) {
+    const result = await this.databaseService.query(
+      `
+      SELECT id, filename, storage_key, mime_type
+      FROM documents
+      WHERE id = $1
+      `,
+      [id],
+    );
+
+    if (result.rowCount === 0) {
+      throw new NotFoundException('Document not found');
+    }
+
+    return result.rows[0];
+  }
 }
