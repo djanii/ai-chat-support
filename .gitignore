@@ -18,3 +18,5 @@ apps/backend/dist/
 
 # IDE
 .vscode/
+
+*.tsbuildinfo
