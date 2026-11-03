@@ -1,0 +1,87 @@
+import {
+  BadRequestException,
+  Controller,
+  Get,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Body,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+
+import { FileInterceptor } from '@nestjs/platform-express';
+import { diskStorage } from 'multer';
+
+import { mkdirSync } from 'node:fs';
+
+import { extname, join } from 'node:path';
+
+import { randomUUID } from 'node:crypto';
+import { DocumentsService } from './documents.service.js';
+
+const uploadDirectory = join(process.cwd(), 'uploads');
+
+@Controller('documents')
+export class DocumentsController {
+  constructor(private readonly documentsService: DocumentsService) {}
+
+  @Post()
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: diskStorage({
+        destination: (_req, _file, callback) => {
+          mkdirSync(uploadDirectory, { recursive: true });
+          callback(null, uploadDirectory);
+        },
+
+        filename: (_req, file, callback) => {
+          const extension = extname(file.originalname).toLowerCase();
+
+          callback(null, `${randomUUID()}${extension}`);
+        },
+      }),
+
+      limits: {
+        fileSize: 10 * 1024 * 1024,
+      },
+
+      fileFilter: (_req, file, callback) => {
+        const extension = extname(file.originalname).toLowerCase();
+
+        const isPdf =
+          extension === '.pdf' && file.mimetype === 'application/pdf';
+
+        const isTxt = extension === '.txt' && file.mimetype === 'text/plain';
+
+        if (!isPdf && !isTxt) {
+          return callback(
+            new BadRequestException('Only PDF and TXT files are supported'),
+            false,
+          );
+        }
+
+        callback(null, true);
+      },
+    }),
+  )
+  async uploadDocument(
+    @UploadedFile() file: Express.Multer.File,
+    @Body('userId', new ParseUUIDPipe({ version: '4' }))
+    userId: string,
+  ) {
+    if (!file) {
+      throw new BadRequestException('File is required');
+    }
+
+    return this.documentsService.create(userId, file);
+  }
+
+  @Get()
+  async getDocuments(
+    @Query('userId', new ParseUUIDPipe({ version: '4' }))
+    userId: string,
+  ) {
+    return this.documentsService.findAllByUser(userId);
+  }
+}
