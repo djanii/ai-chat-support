@@ -7,6 +7,8 @@ import { AppService } from './app.service.js';
 import { DatabaseModule } from './database/database.module.js';
 import { DocumentsModule } from './documents/documents.module.js';
 
+import { EmbeddingsModule } from './embeddings/embeddings.module.js';
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -14,6 +16,7 @@ import { DocumentsModule } from './documents/documents.module.js';
     }),
     DatabaseModule,
     DocumentsModule,
+    EmbeddingsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
