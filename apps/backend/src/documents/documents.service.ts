@@ -1,13 +1,18 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import type { Express } from 'express';
 import 'multer';
 
 import { unlink } from 'node:fs/promises';
 import { DatabaseService } from '../database/database.service.js';
+import { DocumentProcessingService } from './document-processing.service.js';
+import { TextChunkingService } from './text-chunking.service.js';
 
 @Injectable()
 export class DocumentsService {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly documentProcessingService: DocumentProcessingService,
+    private readonly textChunkingService: TextChunkingService,
+  ) {}
 
   async create(userId: string, file: Express.Multer.File) {
     try {
@@ -95,5 +100,90 @@ export class DocumentsService {
     }
 
     return result.rows[0];
+  }
+
+  async processDocument(id: string) {
+    const document = await this.findById(id);
+
+    await this.databaseService.query(
+      `
+      UPDATE documents
+      SET status = 'processing',
+        error_message = NULL,
+        updated_at = NOW()
+      WHERE id = $1
+      `,
+      [id],
+    );
+
+    try {
+      // 1. Extract text from stored file
+      const text = await this.documentProcessingService.extractText(
+        document.storage_key,
+        document.mime_type,
+      );
+
+      // 2. Split extracted text into token-based chunks
+      const chunks = this.textChunkingService.chunkText(text);
+
+      // 3. Replace existing chunks atomically
+      await this.databaseService.withTransaction(async (client) => {
+        await client.query(
+          'DELETE FROM document_chunks WHERE document_id = $1',
+          [id],
+        );
+
+        for (const chunk of chunks) {
+          await client.query(
+            `
+            INSERT INTO document_chunks (
+              document_id,
+              chunk_index,
+              content,
+              token_count
+            )
+            VALUES ($1, $2, $3, $4)
+            `,
+            [id, chunk.chunkIndex, chunk.content, chunk.tokenCount],
+          );
+        }
+      });
+
+      // 4. Mark document as successfully processed
+      await this.databaseService.query(
+        `
+        UPDATE documents
+        SET status = 'completed',
+          error_message = NULL,
+          processed_at = NOW(),
+          updated_at = NOW()
+        WHERE id = $1
+        `,
+        [id],
+      );
+
+      return {
+        documentId: id,
+        status: 'completed',
+        chunksCreated: chunks.length,
+      };
+    } catch (error) {
+      // 5. Record processing failure
+      const errorMessage =
+        error instanceof Error ? error.message : 'Unknown processing error';
+
+      await this.databaseService.query(
+        `
+        UPDATE documents
+        SET status = 'failed',
+          error_message = $2,
+          updated_at = NOW()
+        WHERE id = $1
+        `,
+        [id, errorMessage],
+      );
+
+      throw error;
+    }
   }
 }

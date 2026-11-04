@@ -72,14 +72,25 @@ export class DocumentsController {
   )
   async uploadDocument(
     @UploadedFile() file: Express.Multer.File,
-    @Body('userId', new ParseUUIDPipe({ version: '4' }))
-    userId: string,
+    @Body('userId', new ParseUUIDPipe({ version: '4' })) userId: string,
   ) {
     if (!file) {
       throw new BadRequestException('File is required');
     }
 
-    return this.documentsService.create(userId, file);
+    // 1. Save the file metadata in PostgreSQL
+    const document = await this.documentsService.create(userId, file);
+
+    // 2. Extract text, generate chunks and store them
+    const processingResult = await this.documentsService.processDocument(
+      document.id,
+    );
+
+    // 3. Return document metadata and processing information
+    return {
+      ...document,
+      ...processingResult,
+    };
   }
 
   @Get()
