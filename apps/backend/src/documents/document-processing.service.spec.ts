@@ -4,7 +4,6 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { write } from 'node:fs';
 
 describe('DocumentProcessingService', () => {
   let service: DocumentProcessingService;
