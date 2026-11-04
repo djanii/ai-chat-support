@@ -4,6 +4,7 @@ import { DocumentsService } from './documents.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
 import { TextChunkingService } from './text-chunking.service.js';
+import { EmbeddingsService } from '../embeddings/embeddings.service.js';
 
 describe('DocumentsService', () => {
   let service: DocumentsService;
@@ -21,6 +22,10 @@ describe('DocumentsService', () => {
     chunkText: ReturnType<typeof vi.fn>;
   };
 
+  let embeddingsService: {
+    generateEmbeddings: ReturnType<typeof vi.fn>;
+  };
+
   beforeEach(() => {
     databaseService = {
       query: vi.fn(),
@@ -35,10 +40,15 @@ describe('DocumentsService', () => {
       chunkText: vi.fn(),
     };
 
+    embeddingsService = {
+      generateEmbeddings: vi.fn(),
+    };
+
     service = new DocumentsService(
       databaseService as unknown as DatabaseService,
       documentProcessingService as unknown as DocumentProcessingService,
       textChunkingService as unknown as TextChunkingService,
+      embeddingsService as unknown as EmbeddingsService,
     );
   });
 
@@ -73,10 +83,34 @@ describe('DocumentsService', () => {
 
     textChunkingService.chunkText.mockReturnValue(chunks);
 
+    const embeddings = [
+      [0.12, 0.45, 0.78],
+      [0.23, 0.56, 0.89],
+    ];
+
+    embeddingsService.generateEmbeddings.mockResolvedValue(embeddings);
+
     databaseService.withTransaction.mockImplementation(async (callback) => {
-      await callback({
-        query: vi.fn().mockResolvedValue({ rows: [], rowCount: 1 }),
+      const transactionQuery = vi.fn().mockResolvedValue({
+        rows: [],
+        rowCount: 1,
       });
+
+      await callback({ query: transactionQuery });
+
+      expect(transactionQuery).toHaveBeenCalledTimes(3);
+
+      expect(transactionQuery).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('$5::vector'),
+        [document.id, 0, 'First chunk', 100, '[0.12,0.45,0.78]'],
+      );
+
+      expect(transactionQuery).toHaveBeenNthCalledWith(
+        3,
+        expect.stringContaining('$5::vector'),
+        [document.id, 1, 'Second chunk', 120, '[0.23,0.56,0.89]'],
+      );
     });
 
     const result = await service.processDocument(document.id);
@@ -97,6 +131,15 @@ describe('DocumentsService', () => {
       status: 'completed',
       chunksCreated: 2,
     });
+
+    expect(embeddingsService.generateEmbeddings).toHaveBeenCalledWith([
+      'First chunk',
+      'Second chunk',
+    ]);
+
+    expect(
+      embeddingsService.generateEmbeddings.mock.invocationCallOrder[0],
+    ).toBeLessThan(databaseService.withTransaction.mock.invocationCallOrder[0]);
   });
 
   it('should mark document as failed when text extraction fails', async () => {
@@ -118,6 +161,8 @@ describe('DocumentsService', () => {
     await expect(service.processDocument(document.id)).rejects.toThrow(
       'PDF extraction failed',
     );
+
+    expect(embeddingsService.generateEmbeddings).not.toHaveBeenCalled();
 
     expect(databaseService.withTransaction).not.toHaveBeenCalled();
 
@@ -156,18 +201,30 @@ describe('DocumentsService', () => {
 
     textChunkingService.chunkText.mockReturnValue(chunks);
 
+    embeddingsService.generateEmbeddings.mockResolvedValue([
+      [0.12, 0.45, 0.78],
+      [0.23, 0.56, 0.89],
+    ]);
+
     databaseService.withTransaction.mockImplementation(async (callback) => {
-      await callback({
-        query: vi
-          .fn()
-          .mockResolvedValueOnce({ rows: [], rowCount: 1 }) // DELETE
-          .mockResolvedValueOnce({ rows: [], rowCount: 1 }) // First INSERT
-          .mockRejectedValueOnce(new Error('Database insertion failed')), // Second INSERT
-      });
+      const transactionQuery = vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [], rowCount: 1 }) // DELETE
+        .mockResolvedValueOnce({ rows: [], rowCount: 1 }) // First INSERT
+        .mockRejectedValueOnce(new Error('Database insertion failed')); // Second INSERT
+
+      return callback({ query: transactionQuery });
     });
 
     await expect(service.processDocument(document.id)).rejects.toThrow(
       'Database insertion failed',
+    );
+
+    expect(databaseService.withTransaction).toHaveBeenCalledOnce();
+
+    expect(databaseService.query).toHaveBeenLastCalledWith(
+      expect.stringContaining("SET status = 'failed'"),
+      [document.id, 'Database insertion failed'],
     );
 
     expect(databaseService.query).toHaveBeenLastCalledWith(
@@ -207,6 +264,11 @@ describe('DocumentsService', () => {
 
     textChunkingService.chunkText.mockReturnValue(chunks);
 
+    embeddingsService.generateEmbeddings.mockResolvedValue([
+      [0.12, 0.45, 0.78],
+      [0.23, 0.56, 0.89],
+    ]);
+
     databaseService.withTransaction.mockImplementation(async (callback) => {
       const transactionQuery = vi.fn().mockResolvedValue({
         rows: [],
@@ -225,19 +287,89 @@ describe('DocumentsService', () => {
 
       expect(transactionQuery).toHaveBeenNthCalledWith(
         2,
-        expect.stringContaining('INSERT INTO document_chunks'),
-        [document.id, 0, 'New chunk 1', 100],
+        expect.stringContaining('$5::vector'),
+        [document.id, 0, 'New chunk 1', 100, '[0.12,0.45,0.78]'],
       );
 
       expect(transactionQuery).toHaveBeenNthCalledWith(
         3,
-        expect.stringContaining('INSERT INTO document_chunks'),
-        [document.id, 1, 'New chunk 2', 120],
+        expect.stringContaining('$5::vector'),
+        [document.id, 1, 'New chunk 2', 120, '[0.23,0.56,0.89]'],
       );
     });
 
     const result = await service.processDocument(document.id);
 
     expect(result.chunksCreated).toBe(2);
+  });
+
+  it('should mark document as failed when embedding generation fails', async () => {
+    const document = {
+      id: 'document-123',
+      storage_key: 'uploads/sample.pdf',
+      mime_type: 'application/pdf',
+    };
+
+    databaseService.query
+      .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 });
+
+    documentProcessingService.extractText.mockResolvedValue(
+      'Extracted document text',
+    );
+
+    textChunkingService.chunkText.mockReturnValue([
+      {
+        chunkIndex: 0,
+        content: 'First chunk',
+        tokenCount: 100,
+      },
+    ]);
+
+    embeddingsService.generateEmbeddings.mockRejectedValue(
+      new Error('OpenAI API request failed'),
+    );
+
+    await expect(service.processDocument(document.id)).rejects.toThrow(
+      'OpenAI API request failed',
+    );
+
+    expect(databaseService.withTransaction).not.toHaveBeenCalled();
+
+    expect(databaseService.query).toHaveBeenLastCalledWith(
+      expect.stringContaining("SET status = 'failed'"),
+      [document.id, 'OpenAI API request failed'],
+    );
+  });
+
+  it('should fail when embedding count does not match chunk count', async () => {
+    const document = {
+      id: 'document-123',
+      storage_key: 'uploads/sample.pdf',
+      mime_type: 'application/pdf',
+    };
+
+    databaseService.query
+      .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 });
+
+    documentProcessingService.extractText.mockResolvedValue('Some text');
+
+    textChunkingService.chunkText.mockReturnValue([
+      { chunkIndex: 0, content: 'First chunk', tokenCount: 100 },
+      { chunkIndex: 1, content: 'Second chunk', tokenCount: 120 },
+    ]);
+
+    embeddingsService.generateEmbeddings.mockResolvedValue([
+      [0.12, 0.45, 0.78],
+    ]);
+
+    await expect(service.processDocument(document.id)).rejects.toThrow(
+      'Embedding count does not match chunk count',
+    );
+
+    expect(databaseService.withTransaction).not.toHaveBeenCalled();
   });
 });
