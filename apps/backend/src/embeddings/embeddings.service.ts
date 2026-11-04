@@ -17,12 +17,18 @@ export class EmbeddingsService {
     );
   }
 
-  async generateEmbedding(text: string): Promise<number[]> {
+  async generateEmbeddings(texts: string[]): Promise<number[][]> {
+    if (texts.length === 0) {
+      return [];
+    }
+
     const response = await this.openai.embeddings.create({
       model: this.model,
-      input: text,
+      input: texts,
     });
 
-    return response.data[0].embedding;
+    return response.data
+      .sort((a, b) => a.index - b.index)
+      .map((item) => item.embedding);
   }
 }

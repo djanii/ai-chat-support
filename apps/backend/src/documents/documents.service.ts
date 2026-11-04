@@ -5,6 +5,7 @@ import { unlink } from 'node:fs/promises';
 import { DatabaseService } from '../database/database.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
 import { TextChunkingService } from './text-chunking.service.js';
+import { EmbeddingsService } from '../embeddings/embeddings.service.js';
 
 @Injectable()
 export class DocumentsService {
@@ -12,6 +13,7 @@ export class DocumentsService {
     private readonly databaseService: DatabaseService,
     private readonly documentProcessingService: DocumentProcessingService,
     private readonly textChunkingService: TextChunkingService,
+    private readonly embeddingsService: EmbeddingsService,
   ) {}
 
   async create(userId: string, file: Express.Multer.File) {
@@ -107,12 +109,12 @@ export class DocumentsService {
 
     await this.databaseService.query(
       `
-      UPDATE documents
-      SET status = 'processing',
-        error_message = NULL,
-        updated_at = NOW()
-      WHERE id = $1
-      `,
+    UPDATE documents
+    SET status = 'processing',
+      error_message = NULL,
+      updated_at = NOW()
+    WHERE id = $1
+    `,
       [id],
     );
 
@@ -126,39 +128,59 @@ export class DocumentsService {
       // 2. Split extracted text into token-based chunks
       const chunks = this.textChunkingService.chunkText(text);
 
-      // 3. Replace existing chunks atomically
+      // 3. Generate embeddings for all chunks
+      const embeddings = await this.embeddingsService.generateEmbeddings(
+        chunks.map((chunk) => chunk.content),
+      );
+
+      // Ensure each chunk has a corresponding embedding
+      if (embeddings.length !== chunks.length) {
+        throw new Error('Embedding count does not match chunk count');
+      }
+
+      // 4. Replace existing chunks and embeddings atomically
       await this.databaseService.withTransaction(async (client) => {
         await client.query(
           'DELETE FROM document_chunks WHERE document_id = $1',
           [id],
         );
 
-        for (const chunk of chunks) {
+        for (let i = 0; i < chunks.length; i++) {
+          const chunk = chunks[i];
+          const embedding = embeddings[i];
+
           await client.query(
             `
-            INSERT INTO document_chunks (
-              document_id,
-              chunk_index,
-              content,
-              token_count
-            )
-            VALUES ($1, $2, $3, $4)
-            `,
-            [id, chunk.chunkIndex, chunk.content, chunk.tokenCount],
+          INSERT INTO document_chunks (
+            document_id,
+            chunk_index,
+            content,
+            token_count,
+            embedding
+          )
+          VALUES ($1, $2, $3, $4, $5::vector)
+          `,
+            [
+              id,
+              chunk.chunkIndex,
+              chunk.content,
+              chunk.tokenCount,
+              `[${embedding.join(',')}]`,
+            ],
           );
         }
       });
 
-      // 4. Mark document as successfully processed
+      // 5. Mark document as successfully processed
       await this.databaseService.query(
         `
-        UPDATE documents
-        SET status = 'completed',
-          error_message = NULL,
-          processed_at = NOW(),
-          updated_at = NOW()
-        WHERE id = $1
-        `,
+      UPDATE documents
+      SET status = 'completed',
+        error_message = NULL,
+        processed_at = NOW(),
+        updated_at = NOW()
+      WHERE id = $1
+      `,
         [id],
       );
 
@@ -168,18 +190,18 @@ export class DocumentsService {
         chunksCreated: chunks.length,
       };
     } catch (error) {
-      // 5. Record processing failure
+      // 6. Record processing failure
       const errorMessage =
         error instanceof Error ? error.message : 'Unknown processing error';
 
       await this.databaseService.query(
         `
-        UPDATE documents
-        SET status = 'failed',
-          error_message = $2,
-          updated_at = NOW()
-        WHERE id = $1
-        `,
+      UPDATE documents
+      SET status = 'failed',
+        error_message = $2,
+        updated_at = NOW()
+      WHERE id = $1
+      `,
         [id, errorMessage],
       );
 
