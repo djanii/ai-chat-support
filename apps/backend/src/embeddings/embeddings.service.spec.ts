@@ -37,20 +37,28 @@ describe('EmbeddingsService', () => {
     );
   });
 
-  it('should generate an embedding successfully', async () => {
-    const mockEmbedding = [0.12, 0.45, 0.78];
+  it('should generate an embeddings for multiple texts successfully', async () => {
+    const mockEmbeddings = [
+      [0.12, 0.45, 0.78],
+      [0.23, 0.56, 0.89],
+    ];
 
     embeddingsCreate.mockResolvedValue({
-      data: [{ embedding: mockEmbedding }],
+      data: [
+        { index: 1, embedding: mockEmbeddings[1] },
+        { index: 0, embedding: mockEmbeddings[0] },
+      ],
     });
 
-    const result = await service.generateEmbedding('Hello world');
+    const texts = ['First chunk', 'Second chunk'];
 
-    expect(result).toEqual(mockEmbedding);
+    const result = await service.generateEmbeddings(texts);
+
+    expect(result).toEqual(mockEmbeddings);
 
     expect(embeddingsCreate).toHaveBeenCalledWith({
       model: 'text-embedding-3-small',
-      input: 'Hello world',
+      input: texts,
     });
   });
 
@@ -59,8 +67,15 @@ describe('EmbeddingsService', () => {
 
     embeddingsCreate.mockRejectedValue(apiError);
 
-    await expect(service.generateEmbedding('Hello world')).rejects.toThrow(
+    await expect(service.generateEmbeddings(['Hello world'])).rejects.toThrow(
       'OpenAI API request failed',
     );
+  });
+
+  it('should return an empty array when no texts are provided', async () => {
+    const result = await service.generateEmbeddings([]);
+
+    expect(result).toEqual([]);
+    expect(embeddingsCreate).not.toHaveBeenCalled();
   });
 });
