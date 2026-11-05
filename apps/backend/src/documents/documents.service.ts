@@ -2,8 +2,13 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  BadGatewayException,
+  HttpException,
+  InternalServerErrorException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import 'multer';
+import OpenAI from 'openai';
 
 import { unlink } from 'node:fs/promises';
 import { DatabaseService } from '../database/database.service.js';
@@ -205,22 +210,51 @@ export class DocumentsService {
         chunksCreated: chunks.length,
       };
     } catch (error) {
-      // 8. Record processing failure
+      // 1. Preserve the original error for internal debugging
       const errorMessage =
         error instanceof Error ? error.message : 'Unknown processing error';
 
+      // 2. Record the processing failure in the database
       await this.databaseService.query(
         `
-      UPDATE documents
-      SET status = 'failed',
-          error_message = $2,
-          updated_at = NOW()
-      WHERE id = $1
-      `,
+    UPDATE documents
+    SET status = 'failed',
+        error_message = $2,
+        updated_at = NOW()
+    WHERE id = $1
+    `,
         [id, errorMessage],
       );
 
-      throw error;
+      // 3. Translate OpenAI errors into safe HTTP responses
+      if (error instanceof OpenAI.APIConnectionError) {
+        throw new ServiceUnavailableException(
+          'The embedding service is temporarily unavailable',
+        );
+      }
+
+      if (error instanceof OpenAI.APIError) {
+        if (
+          error.status === 429 ||
+          (error.status !== undefined && error.status >= 500)
+        ) {
+          throw new ServiceUnavailableException(
+            'The embedding service is temporarily unavailable',
+          );
+        }
+
+        throw new BadGatewayException(
+          'The embedding service could not process the request',
+        );
+      }
+
+      // 4. Preserve existing NestJS HTTP exceptions
+      if (error instanceof HttpException) {
+        throw error;
+      }
+
+      // 5. Unexpected errors remain internal server errors
+      throw new InternalServerErrorException('Document processing failed');
     }
   }
 }
