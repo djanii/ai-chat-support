@@ -1,6 +1,13 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  NotFoundException,
+  BadGatewayException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+
+import OpenAI from 'openai';
 
 import { DocumentsService } from './documents.service.js';
 import { DatabaseService } from '../database/database.service.js';
@@ -379,6 +386,133 @@ describe('DocumentsService', () => {
       expect.stringContaining("SET status = 'failed'"),
       [document.id, 'OpenAI API request failed'],
     );
+  });
+
+  it('should return 503 when OpenAI credits are exhausted', async () => {
+    const document = {
+      id: 'document-123',
+      storage_key: 'uploads/sample.pdf',
+      mime_type: 'application/pdf',
+    };
+
+    databaseService.query
+      .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 });
+
+    documentProcessingService.extractText.mockResolvedValue(
+      'Extracted document text',
+    );
+
+    textChunkingService.chunkText.mockReturnValue([
+      {
+        chunkIndex: 0,
+        content: 'First chunk',
+        tokenCount: 100,
+      },
+    ]);
+
+    const openAIError = new OpenAI.APIError(
+      429,
+      {
+        message: 'You have no credits remaining',
+        type: 'insufficient_quota',
+        code: 'insufficient_quota',
+      },
+      'You have no credits remaining',
+      new Headers(),
+    );
+
+    embeddingsService.generateEmbeddings.mockRejectedValue(openAIError);
+
+    await expect(service.processDocument(document.id)).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+
+    expect(databaseService.query).toHaveBeenLastCalledWith(
+      expect.stringContaining("SET status = 'failed'"),
+      [document.id, expect.stringContaining('You have no credits remaining')],
+    );
+
+    expect(databaseService.withTransaction).not.toHaveBeenCalled();
+  });
+
+  it('should return 503 when OpenAI cannot be reached', async () => {
+    const document = {
+      id: 'document-123',
+      storage_key: 'uploads/sample.pdf',
+      mime_type: 'application/pdf',
+    };
+
+    databaseService.query
+      .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 });
+
+    documentProcessingService.extractText.mockResolvedValue(
+      'Extracted document text',
+    );
+
+    textChunkingService.chunkText.mockReturnValue([
+      {
+        chunkIndex: 0,
+        content: 'First chunk',
+        tokenCount: 100,
+      },
+    ]);
+
+    embeddingsService.generateEmbeddings.mockRejectedValue(
+      new OpenAI.APIConnectionError({
+        message: 'Connection failed',
+      }),
+    );
+
+    await expect(service.processDocument(document.id)).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+
+    expect(databaseService.withTransaction).not.toHaveBeenCalled();
+  });
+
+  it('should return 502 when OpenAI rejects the request', async () => {
+    const document = {
+      id: 'document-123',
+      storage_key: 'uploads/sample.pdf',
+      mime_type: 'application/pdf',
+    };
+
+    databaseService.query
+      .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 });
+
+    documentProcessingService.extractText.mockResolvedValue(
+      'Extracted document text',
+    );
+
+    textChunkingService.chunkText.mockReturnValue([
+      {
+        chunkIndex: 0,
+        content: 'First chunk',
+        tokenCount: 100,
+      },
+    ]);
+
+    embeddingsService.generateEmbeddings.mockRejectedValue(
+      new OpenAI.APIError(
+        400,
+        {
+          message: 'Invalid embedding request',
+          type: 'invalid_request_error',
+          code: 'invalid_request_error',
+        },
+        'Invalid embedding request',
+        new Headers(),
+      ),
+    );
+
+    await expect(service.processDocument(document.id)).rejects.toBeInstanceOf(
+      BadGatewayException,
+    );
+
+    expect(databaseService.withTransaction).not.toHaveBeenCalled();
   });
 
   it('should fail when embedding count does not match chunk count', async () => {
