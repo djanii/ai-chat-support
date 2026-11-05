@@ -1,5 +1,7 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 
+import { ConflictException, NotFoundException } from '@nestjs/common';
+
 import { DocumentsService } from './documents.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
@@ -74,7 +76,6 @@ describe('DocumentsService', () => {
 
     databaseService.query
       .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
-      .mockResolvedValueOnce({ rows: [], rowCount: 1 })
       .mockResolvedValueOnce({ rows: [], rowCount: 1 });
 
     documentProcessingService.extractText.mockResolvedValue(
@@ -124,6 +125,11 @@ describe('DocumentsService', () => {
       'Extracted document text',
     );
 
+    expect(embeddingsService.generateEmbeddings).toHaveBeenCalledWith([
+      'First chunk',
+      'Second chunk',
+    ]);
+
     expect(databaseService.withTransaction).toHaveBeenCalledOnce();
 
     expect(result).toEqual({
@@ -132,15 +138,51 @@ describe('DocumentsService', () => {
       chunksCreated: 2,
     });
 
-    expect(embeddingsService.generateEmbeddings).toHaveBeenCalledWith([
-      'First chunk',
-      'Second chunk',
-    ]);
-
     expect(
       embeddingsService.generateEmbeddings.mock.invocationCallOrder[0],
     ).toBeLessThan(databaseService.withTransaction.mock.invocationCallOrder[0]);
   });
+
+  it('should throw NotFoundException when document does not exist', async () => {
+    databaseService.query
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 });
+
+    await expect(
+      service.processDocument('nonexistent-document'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    expect(documentProcessingService.extractText).not.toHaveBeenCalled();
+    expect(embeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+    expect(databaseService.withTransaction).not.toHaveBeenCalled();
+  });
+
+  it.each(['processing', 'completed'])(
+    'should reject processing when document status is %s',
+    async (status) => {
+      const document = {
+        id: 'document-123',
+        filename: 'sample.pdf',
+        storage_key: 'uploads/sample.pdf',
+        mime_type: 'application/pdf',
+        status,
+      };
+
+      databaseService.query
+        .mockResolvedValueOnce({ rows: [], rowCount: 0 })
+        .mockResolvedValueOnce({ rows: [document], rowCount: 1 });
+
+      await expect(service.processDocument(document.id)).rejects.toThrow(
+        `current status is '${status}'`,
+      );
+
+      expect(documentProcessingService.extractText).not.toHaveBeenCalled();
+      expect(embeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+      expect(databaseService.withTransaction).not.toHaveBeenCalled();
+
+      expect(databaseService.query).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('should mark document as failed when text extraction fails', async () => {
     const document = {
@@ -151,7 +193,6 @@ describe('DocumentsService', () => {
 
     databaseService.query
       .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
-      .mockResolvedValueOnce({ rows: [], rowCount: 1 })
       .mockResolvedValueOnce({ rows: [], rowCount: 1 });
 
     documentProcessingService.extractText.mockRejectedValue(
@@ -163,10 +204,9 @@ describe('DocumentsService', () => {
     );
 
     expect(embeddingsService.generateEmbeddings).not.toHaveBeenCalled();
-
     expect(databaseService.withTransaction).not.toHaveBeenCalled();
 
-    expect(databaseService.query).toHaveBeenCalledTimes(3);
+    expect(databaseService.query).toHaveBeenCalledTimes(2);
 
     expect(databaseService.query).toHaveBeenLastCalledWith(
       expect.stringContaining("SET status = 'failed'"),
@@ -196,7 +236,6 @@ describe('DocumentsService', () => {
 
     databaseService.query
       .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
-      .mockResolvedValueOnce({ rows: [], rowCount: 1 })
       .mockResolvedValueOnce({ rows: [], rowCount: 1 });
 
     textChunkingService.chunkText.mockReturnValue(chunks);
@@ -209,9 +248,9 @@ describe('DocumentsService', () => {
     databaseService.withTransaction.mockImplementation(async (callback) => {
       const transactionQuery = vi
         .fn()
-        .mockResolvedValueOnce({ rows: [], rowCount: 1 }) // DELETE
-        .mockResolvedValueOnce({ rows: [], rowCount: 1 }) // First INSERT
-        .mockRejectedValueOnce(new Error('Database insertion failed')); // Second INSERT
+        .mockResolvedValueOnce({ rows: [], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [], rowCount: 1 })
+        .mockRejectedValueOnce(new Error('Database insertion failed'));
 
       return callback({ query: transactionQuery });
     });
@@ -226,14 +265,9 @@ describe('DocumentsService', () => {
       expect.stringContaining("SET status = 'failed'"),
       [document.id, 'Database insertion failed'],
     );
-
-    expect(databaseService.query).toHaveBeenLastCalledWith(
-      expect.stringContaining("SET status = 'failed'"),
-      [document.id, 'Database insertion failed'],
-    );
   });
 
-  it('should replace existing chunks when reprocessing a document', async () => {
+  it('should replace existing chunks when retrying a failed document', async () => {
     const document = {
       id: 'document-123',
       storage_key: 'uploads/sample.pdf',
@@ -253,10 +287,9 @@ describe('DocumentsService', () => {
       },
     ];
 
-    databaseService.query.mockResolvedValue({
-      rows: [document],
-      rowCount: 1,
-    });
+    databaseService.query
+      .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 });
 
     documentProcessingService.extractText.mockResolvedValue(
       'Updated document text',
@@ -301,6 +334,12 @@ describe('DocumentsService', () => {
     const result = await service.processDocument(document.id);
 
     expect(result.chunksCreated).toBe(2);
+
+    expect(databaseService.query).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining("status IN ('pending', 'failed')"),
+      [document.id],
+    );
   });
 
   it('should mark document as failed when embedding generation fails', async () => {
@@ -312,7 +351,6 @@ describe('DocumentsService', () => {
 
     databaseService.query
       .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
-      .mockResolvedValueOnce({ rows: [], rowCount: 1 })
       .mockResolvedValueOnce({ rows: [], rowCount: 1 });
 
     documentProcessingService.extractText.mockResolvedValue(
@@ -352,7 +390,6 @@ describe('DocumentsService', () => {
 
     databaseService.query
       .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
-      .mockResolvedValueOnce({ rows: [], rowCount: 1 })
       .mockResolvedValueOnce({ rows: [], rowCount: 1 });
 
     documentProcessingService.extractText.mockResolvedValue('Some text');
@@ -371,5 +408,102 @@ describe('DocumentsService', () => {
     );
 
     expect(databaseService.withTransaction).not.toHaveBeenCalled();
+
+    expect(databaseService.query).toHaveBeenLastCalledWith(
+      expect.stringContaining("SET status = 'failed'"),
+      [document.id, 'Embedding count does not match chunk count'],
+    );
+  });
+
+  it('should prevent two concurrent requests from processing the same document', async () => {
+    const document = {
+      id: 'document-123',
+      storage_key: 'uploads/sample.pdf',
+      mime_type: 'application/pdf',
+    };
+
+    let claimAttempts = 0;
+
+    databaseService.query.mockImplementation(async (sql: string) => {
+      if (sql.includes("SET status = 'processing'")) {
+        claimAttempts++;
+
+        if (claimAttempts === 1) {
+          return {
+            rows: [document],
+            rowCount: 1,
+          };
+        }
+
+        return {
+          rows: [],
+          rowCount: 0,
+        };
+      }
+
+      if (sql.includes('SELECT id, filename')) {
+        return {
+          rows: [{ ...document, status: 'processing' }],
+          rowCount: 1,
+        };
+      }
+
+      return {
+        rows: [],
+        rowCount: 1,
+      };
+    });
+
+    documentProcessingService.extractText.mockResolvedValue(
+      'Extracted document text',
+    );
+
+    textChunkingService.chunkText.mockReturnValue([
+      {
+        chunkIndex: 0,
+        content: 'First chunk',
+        tokenCount: 100,
+      },
+    ]);
+
+    embeddingsService.generateEmbeddings.mockResolvedValue([
+      [0.12, 0.45, 0.78],
+    ]);
+
+    databaseService.withTransaction.mockImplementation(async (callback) => {
+      const transactionQuery = vi.fn().mockResolvedValue({
+        rows: [],
+        rowCount: 1,
+      });
+
+      await callback({ query: transactionQuery });
+    });
+
+    const results = await Promise.allSettled([
+      service.processDocument(document.id),
+      service.processDocument(document.id),
+    ]);
+
+    const successfulRequests = results.filter(
+      (result) => result.status === 'fulfilled',
+    );
+
+    const rejectedRequests = results.filter(
+      (result) => result.status === 'rejected',
+    );
+
+    expect(successfulRequests).toHaveLength(1);
+    expect(rejectedRequests).toHaveLength(1);
+
+    expect(rejectedRequests[0]).toMatchObject({
+      status: 'rejected',
+      reason: expect.any(ConflictException),
+    });
+
+    expect(documentProcessingService.extractText).toHaveBeenCalledOnce();
+    expect(embeddingsService.generateEmbeddings).toHaveBeenCalledOnce();
+    expect(databaseService.withTransaction).toHaveBeenCalledOnce();
+
+    expect(claimAttempts).toBe(2);
   });
 });
