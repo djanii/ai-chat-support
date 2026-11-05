@@ -78,19 +78,18 @@ export class DocumentsController {
       throw new BadRequestException('File is required');
     }
 
-    // 1. Save the file metadata in PostgreSQL
+    // Save file metadata in PostgreSQL
     const document = await this.documentsService.create(userId, file);
 
-    // 2. Extract text, generate chunks and store them
-    const processingResult = await this.documentsService.processDocument(
-      document.id,
-    );
+    // Return without starting document processing
+    return document;
+  }
 
-    // 3. Return document metadata and processing information
-    return {
-      ...document,
-      ...processingResult,
-    };
+  @Post(':id/process')
+  async processDocument(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+  ) {
+    return this.documentsService.processDocument(id);
   }
 
   @Get()

@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ConflictException,
+} from '@nestjs/common';
 import 'multer';
 
 import { unlink } from 'node:fs/promises';
@@ -90,10 +94,10 @@ export class DocumentsService {
   async findById(id: string) {
     const result = await this.databaseService.query(
       `
-      SELECT id, filename, storage_key, mime_type
-      FROM documents
-      WHERE id = $1
-      `,
+    SELECT id, filename, storage_key, mime_type, status
+    FROM documents
+    WHERE id = $1
+    `,
       [id],
     );
 
@@ -105,40 +109,51 @@ export class DocumentsService {
   }
 
   async processDocument(id: string) {
-    const document = await this.findById(id);
-
-    await this.databaseService.query(
+    // 1. Atomically claim the document for processing
+    const claimResult = await this.databaseService.query(
       `
     UPDATE documents
     SET status = 'processing',
-      error_message = NULL,
-      updated_at = NOW()
+        error_message = NULL,
+        updated_at = NOW()
     WHERE id = $1
+      AND status IN ('pending', 'failed')
+    RETURNING id, storage_key, mime_type
     `,
       [id],
     );
 
+    // 2. Handle documents that could not be claimed
+    if (claimResult.rowCount === 0) {
+      const document = await this.findById(id);
+
+      throw new ConflictException(
+        `Document cannot be processed because its current status is '${document.status}'`,
+      );
+    }
+
+    const document = claimResult.rows[0];
+
     try {
-      // 1. Extract text from stored file
+      // 3. Extract text from stored file
       const text = await this.documentProcessingService.extractText(
         document.storage_key,
         document.mime_type,
       );
 
-      // 2. Split extracted text into token-based chunks
+      // 4. Split extracted text into token-based chunks
       const chunks = this.textChunkingService.chunkText(text);
 
-      // 3. Generate embeddings for all chunks
+      // 5. Generate embeddings for all chunks
       const embeddings = await this.embeddingsService.generateEmbeddings(
         chunks.map((chunk) => chunk.content),
       );
 
-      // Ensure each chunk has a corresponding embedding
       if (embeddings.length !== chunks.length) {
         throw new Error('Embedding count does not match chunk count');
       }
 
-      // 4. Replace existing chunks and embeddings atomically
+      // 6. Replace existing chunks and embeddings atomically
       await this.databaseService.withTransaction(async (client) => {
         await client.query(
           'DELETE FROM document_chunks WHERE document_id = $1',
@@ -171,14 +186,14 @@ export class DocumentsService {
         }
       });
 
-      // 5. Mark document as successfully processed
+      // 7. Mark document as successfully processed
       await this.databaseService.query(
         `
       UPDATE documents
       SET status = 'completed',
-        error_message = NULL,
-        processed_at = NOW(),
-        updated_at = NOW()
+          error_message = NULL,
+          processed_at = NOW(),
+          updated_at = NOW()
       WHERE id = $1
       `,
         [id],
@@ -190,7 +205,7 @@ export class DocumentsService {
         chunksCreated: chunks.length,
       };
     } catch (error) {
-      // 6. Record processing failure
+      // 8. Record processing failure
       const errorMessage =
         error instanceof Error ? error.message : 'Unknown processing error';
 
@@ -198,8 +213,8 @@ export class DocumentsService {
         `
       UPDATE documents
       SET status = 'failed',
-        error_message = $2,
-        updated_at = NOW()
+          error_message = $2,
+          updated_at = NOW()
       WHERE id = $1
       `,
         [id, errorMessage],
