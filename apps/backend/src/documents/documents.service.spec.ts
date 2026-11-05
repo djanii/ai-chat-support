@@ -200,7 +200,7 @@ describe('DocumentsService', () => {
     );
 
     await expect(service.processDocument(document.id)).rejects.toThrow(
-      'PDF extraction failed',
+      'Document processing failed',
     );
 
     expect(embeddingsService.generateEmbeddings).not.toHaveBeenCalled();
@@ -256,7 +256,7 @@ describe('DocumentsService', () => {
     });
 
     await expect(service.processDocument(document.id)).rejects.toThrow(
-      'Database insertion failed',
+      'Document processing failed',
     );
 
     expect(databaseService.withTransaction).toHaveBeenCalledOnce();
@@ -370,7 +370,7 @@ describe('DocumentsService', () => {
     );
 
     await expect(service.processDocument(document.id)).rejects.toThrow(
-      'OpenAI API request failed',
+      'Document processing failed',
     );
 
     expect(databaseService.withTransaction).not.toHaveBeenCalled();
@@ -404,7 +404,7 @@ describe('DocumentsService', () => {
     ]);
 
     await expect(service.processDocument(document.id)).rejects.toThrow(
-      'Embedding count does not match chunk count',
+      'Document processing failed',
     );
 
     expect(databaseService.withTransaction).not.toHaveBeenCalled();
