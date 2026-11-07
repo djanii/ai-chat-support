@@ -96,14 +96,14 @@ export class DocumentsService {
     return result.rows;
   }
 
-  async findById(id: string) {
+  async findById(id: string, userId: string) {
     const result = await this.databaseService.query(
       `
     SELECT id, filename, storage_key, mime_type, status
     FROM documents
-    WHERE id = $1
+    WHERE id = $1 AND user_id = $2
     `,
-      [id],
+      [id, userId],
     );
 
     if (result.rowCount === 0) {
@@ -113,7 +113,7 @@ export class DocumentsService {
     return result.rows[0];
   }
 
-  async processDocument(id: string) {
+  async processDocument(id: string, userId: string) {
     // 1. Atomically claim the document for processing
     const claimResult = await this.databaseService.query(
       `
@@ -122,15 +122,16 @@ export class DocumentsService {
         error_message = NULL,
         updated_at = NOW()
     WHERE id = $1
+      AND user_id = $2
       AND status IN ('pending', 'failed')
     RETURNING id, storage_key, mime_type
     `,
-      [id],
+      [id, userId],
     );
 
     // 2. Handle documents that could not be claimed
     if (claimResult.rowCount === 0) {
-      const document = await this.findById(id);
+      const document = await this.findById(id, userId);
 
       throw new ConflictException(
         `Document cannot be processed because its current status is '${document.status}'`,
@@ -200,8 +201,9 @@ export class DocumentsService {
           processed_at = NOW(),
           updated_at = NOW()
       WHERE id = $1
+        AND user_id = $2
       `,
-        [id],
+        [id, userId],
       );
 
       return {
@@ -222,8 +224,9 @@ export class DocumentsService {
         error_message = $2,
         updated_at = NOW()
     WHERE id = $1
+        AND user_id = $3
     `,
-        [id, errorMessage],
+        [id, errorMessage, userId],
       );
 
       // 3. Translate OpenAI errors into safe HTTP responses

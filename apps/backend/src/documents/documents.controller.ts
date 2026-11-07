@@ -5,10 +5,10 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
-  Query,
-  Body,
+  Req,
   UploadedFile,
   UseInterceptors,
+  UseGuards,
 } from '@nestjs/common';
 
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -22,8 +22,8 @@ import { randomUUID } from 'node:crypto';
 import { DocumentsService } from './documents.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
 
-import { UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import type { AuthenticatedRequest } from '../auth/interfaces/authenticated-request.interface.js';
 
 const uploadDirectory = join(process.cwd(), 'uploads');
 
@@ -76,14 +76,14 @@ export class DocumentsController {
   )
   async uploadDocument(
     @UploadedFile() file: Express.Multer.File,
-    @Body('userId', new ParseUUIDPipe({ version: '4' })) userId: string,
+    @Req() request: AuthenticatedRequest,
   ) {
     if (!file) {
       throw new BadRequestException('File is required');
     }
 
     // Save file metadata in PostgreSQL
-    const document = await this.documentsService.create(userId, file);
+    const document = await this.documentsService.create(request.user.id, file);
 
     // Return without starting document processing
     return document;
@@ -92,21 +92,22 @@ export class DocumentsController {
   @Post(':id/process')
   async processDocument(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Req() request: AuthenticatedRequest,
   ) {
-    return this.documentsService.processDocument(id);
+    return this.documentsService.processDocument(id, request.user.id);
   }
 
   @Get()
-  async getDocuments(
-    @Query('userId', new ParseUUIDPipe({ version: '4' }))
-    userId: string,
-  ) {
-    return this.documentsService.findAllByUser(userId);
+  async getDocuments(@Req() request: AuthenticatedRequest) {
+    return this.documentsService.findAllByUser(request.user.id);
   }
 
   @Get(':id/extract')
-  async extractDocument(@Param('id', ParseUUIDPipe) id: string) {
-    const document = await this.documentsService.findById(id);
+  async extractDocument(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    const document = await this.documentsService.findById(id, request.user.id);
 
     const text = await this.documentProcessingService.extractText(
       document.storage_key,
