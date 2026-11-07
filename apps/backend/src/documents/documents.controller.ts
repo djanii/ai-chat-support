@@ -22,8 +22,12 @@ import { randomUUID } from 'node:crypto';
 import { DocumentsService } from './documents.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
 
+import { UseGuards } from '@nestjs/common';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+
 const uploadDirectory = join(process.cwd(), 'uploads');
 
+@UseGuards(JwtAuthGuard)
 @Controller('documents')
 export class DocumentsController {
   constructor(

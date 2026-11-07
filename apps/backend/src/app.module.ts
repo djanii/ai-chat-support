@@ -9,6 +9,8 @@ import { DocumentsModule } from './documents/documents.module.js';
 
 import { EmbeddingsModule } from './embeddings/embeddings.module.js';
 
+import { AuthModule } from './auth/auth.module.js';
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -17,6 +19,7 @@ import { EmbeddingsModule } from './embeddings/embeddings.module.js';
     DatabaseModule,
     DocumentsModule,
     EmbeddingsModule,
+    AuthModule,
   ],
   controllers: [AppController],
   providers: [AppService],
