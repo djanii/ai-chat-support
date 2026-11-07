@@ -17,6 +17,7 @@ import { EmbeddingsService } from '../embeddings/embeddings.service.js';
 
 describe('DocumentsService', () => {
   let service: DocumentsService;
+  const userId = 'e472b095-f41b-449c-86c9-74583eeb4e37';
 
   let databaseService: {
     query: ReturnType<typeof vi.fn>;
@@ -121,7 +122,7 @@ describe('DocumentsService', () => {
       );
     });
 
-    const result = await service.processDocument(document.id);
+    const result = await service.processDocument(document.id, userId);
 
     expect(documentProcessingService.extractText).toHaveBeenCalledWith(
       document.storage_key,
@@ -138,6 +139,12 @@ describe('DocumentsService', () => {
     ]);
 
     expect(databaseService.withTransaction).toHaveBeenCalledOnce();
+
+    expect(databaseService.query).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("SET status = 'completed'"),
+      [document.id, userId],
+    );
 
     expect(result).toEqual({
       documentId: document.id,
@@ -156,7 +163,7 @@ describe('DocumentsService', () => {
       .mockResolvedValueOnce({ rows: [], rowCount: 0 });
 
     await expect(
-      service.processDocument('nonexistent-document'),
+      service.processDocument('nonexistent-document', userId),
     ).rejects.toBeInstanceOf(NotFoundException);
 
     expect(documentProcessingService.extractText).not.toHaveBeenCalled();
@@ -179,9 +186,9 @@ describe('DocumentsService', () => {
         .mockResolvedValueOnce({ rows: [], rowCount: 0 })
         .mockResolvedValueOnce({ rows: [document], rowCount: 1 });
 
-      await expect(service.processDocument(document.id)).rejects.toThrow(
-        `current status is '${status}'`,
-      );
+      await expect(
+        service.processDocument(document.id, userId),
+      ).rejects.toThrow(`current status is '${status}'`);
 
       expect(documentProcessingService.extractText).not.toHaveBeenCalled();
       expect(embeddingsService.generateEmbeddings).not.toHaveBeenCalled();
@@ -206,7 +213,7 @@ describe('DocumentsService', () => {
       new Error('PDF extraction failed'),
     );
 
-    await expect(service.processDocument(document.id)).rejects.toThrow(
+    await expect(service.processDocument(document.id, userId)).rejects.toThrow(
       'Document processing failed',
     );
 
@@ -217,7 +224,7 @@ describe('DocumentsService', () => {
 
     expect(databaseService.query).toHaveBeenLastCalledWith(
       expect.stringContaining("SET status = 'failed'"),
-      [document.id, 'PDF extraction failed'],
+      [document.id, 'PDF extraction failed', userId],
     );
   });
 
@@ -262,7 +269,7 @@ describe('DocumentsService', () => {
       return callback({ query: transactionQuery });
     });
 
-    await expect(service.processDocument(document.id)).rejects.toThrow(
+    await expect(service.processDocument(document.id, userId)).rejects.toThrow(
       'Document processing failed',
     );
 
@@ -270,7 +277,7 @@ describe('DocumentsService', () => {
 
     expect(databaseService.query).toHaveBeenLastCalledWith(
       expect.stringContaining("SET status = 'failed'"),
-      [document.id, 'Database insertion failed'],
+      [document.id, 'Database insertion failed', userId],
     );
   });
 
@@ -338,14 +345,14 @@ describe('DocumentsService', () => {
       );
     });
 
-    const result = await service.processDocument(document.id);
+    const result = await service.processDocument(document.id, userId);
 
     expect(result.chunksCreated).toBe(2);
 
     expect(databaseService.query).toHaveBeenNthCalledWith(
       1,
       expect.stringContaining("status IN ('pending', 'failed')"),
-      [document.id],
+      [document.id, userId],
     );
   });
 
@@ -376,7 +383,7 @@ describe('DocumentsService', () => {
       new Error('OpenAI API request failed'),
     );
 
-    await expect(service.processDocument(document.id)).rejects.toThrow(
+    await expect(service.processDocument(document.id, userId)).rejects.toThrow(
       'Document processing failed',
     );
 
@@ -384,7 +391,7 @@ describe('DocumentsService', () => {
 
     expect(databaseService.query).toHaveBeenLastCalledWith(
       expect.stringContaining("SET status = 'failed'"),
-      [document.id, 'OpenAI API request failed'],
+      [document.id, 'OpenAI API request failed', userId],
     );
   });
 
@@ -424,13 +431,17 @@ describe('DocumentsService', () => {
 
     embeddingsService.generateEmbeddings.mockRejectedValue(openAIError);
 
-    await expect(service.processDocument(document.id)).rejects.toBeInstanceOf(
-      ServiceUnavailableException,
-    );
+    await expect(
+      service.processDocument(document.id, userId),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
 
     expect(databaseService.query).toHaveBeenLastCalledWith(
       expect.stringContaining("SET status = 'failed'"),
-      [document.id, expect.stringContaining('You have no credits remaining')],
+      [
+        document.id,
+        expect.stringContaining('You have no credits remaining'),
+        userId,
+      ],
     );
 
     expect(databaseService.withTransaction).not.toHaveBeenCalled();
@@ -465,9 +476,9 @@ describe('DocumentsService', () => {
       }),
     );
 
-    await expect(service.processDocument(document.id)).rejects.toBeInstanceOf(
-      ServiceUnavailableException,
-    );
+    await expect(
+      service.processDocument(document.id, userId),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
 
     expect(databaseService.withTransaction).not.toHaveBeenCalled();
   });
@@ -508,9 +519,9 @@ describe('DocumentsService', () => {
       ),
     );
 
-    await expect(service.processDocument(document.id)).rejects.toBeInstanceOf(
-      BadGatewayException,
-    );
+    await expect(
+      service.processDocument(document.id, userId),
+    ).rejects.toBeInstanceOf(BadGatewayException);
 
     expect(databaseService.withTransaction).not.toHaveBeenCalled();
   });
@@ -537,7 +548,7 @@ describe('DocumentsService', () => {
       [0.12, 0.45, 0.78],
     ]);
 
-    await expect(service.processDocument(document.id)).rejects.toThrow(
+    await expect(service.processDocument(document.id, userId)).rejects.toThrow(
       'Document processing failed',
     );
 
@@ -545,7 +556,7 @@ describe('DocumentsService', () => {
 
     expect(databaseService.query).toHaveBeenLastCalledWith(
       expect.stringContaining("SET status = 'failed'"),
-      [document.id, 'Embedding count does not match chunk count'],
+      [document.id, 'Embedding count does not match chunk count', userId],
     );
   });
 
@@ -614,8 +625,8 @@ describe('DocumentsService', () => {
     });
 
     const results = await Promise.allSettled([
-      service.processDocument(document.id),
-      service.processDocument(document.id),
+      service.processDocument(document.id, userId),
+      service.processDocument(document.id, userId),
     ]);
 
     const successfulRequests = results.filter(
@@ -639,5 +650,82 @@ describe('DocumentsService', () => {
     expect(databaseService.withTransaction).toHaveBeenCalledOnce();
 
     expect(claimAttempts).toBe(2);
+  });
+
+  describe('findById', () => {
+    it('should not return a document belonging to another user', async () => {
+      databaseService.query.mockResolvedValueOnce({
+        rows: [],
+        rowCount: 0,
+      });
+
+      await expect(
+        service.findById('document-123', userId),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(databaseService.query).toHaveBeenCalledWith(
+        expect.stringContaining('WHERE id = $1 AND user_id = $2'),
+        ['document-123', userId],
+      );
+    });
+  });
+
+  describe('findAllByUser', () => {
+    it('should only return documents belonging to the requested user', async () => {
+      databaseService.query.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'document-123',
+            filename: 'test.pdf',
+            status: 'completed',
+          },
+        ],
+        rowCount: 1,
+      });
+
+      const result = await service.findAllByUser(userId);
+
+      expect(result).toHaveLength(1);
+
+      expect(databaseService.query).toHaveBeenCalledWith(
+        expect.stringContaining('WHERE user_id = $1'),
+        [userId],
+      );
+    });
+  });
+
+  describe('processDocument ownership', () => {
+    it('should not process a document belonging to another user', async () => {
+      databaseService.query
+        .mockResolvedValueOnce({
+          rows: [],
+          rowCount: 0,
+        })
+        .mockResolvedValueOnce({
+          rows: [],
+          rowCount: 0,
+        });
+
+      await expect(
+        service.processDocument('document-123', userId),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(databaseService.query).toHaveBeenCalledTimes(2);
+
+      expect(databaseService.query).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('AND user_id = $2'),
+        ['document-123', userId],
+      );
+
+      expect(databaseService.query).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('WHERE id = $1 AND user_id = $2'),
+        ['document-123', userId],
+      );
+
+      expect(documentProcessingService.extractText).not.toHaveBeenCalled();
+      expect(embeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+    });
   });
 });
