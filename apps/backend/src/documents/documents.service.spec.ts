@@ -395,6 +395,50 @@ describe('DocumentsService', () => {
     );
   });
 
+  it('should preserve the original error if recording the processing failure also fails', async () => {
+    const document = {
+      id: 'document-123',
+      storage_key: 'uploads/sample.pdf',
+      mime_type: 'application/pdf',
+    };
+
+    const embeddingError = new ServiceUnavailableException(
+      'Original embedding failure',
+    );
+
+    databaseService.query
+      .mockResolvedValueOnce({ rows: [document], rowCount: 1 })
+      .mockRejectedValueOnce(new Error('Database unavailable'));
+
+    documentProcessingService.extractText.mockResolvedValue(
+      'Extracted document text',
+    );
+
+    textChunkingService.chunkText.mockReturnValue([
+      {
+        chunkIndex: 0,
+        content: 'First chunk',
+        tokenCount: 100,
+      },
+    ]);
+
+    embeddingsService.generateEmbeddings.mockRejectedValue(embeddingError);
+
+    await expect(service.processDocument(document.id, userId)).rejects.toBe(
+      embeddingError,
+    );
+
+    expect(databaseService.query).toHaveBeenCalledTimes(2);
+
+    expect(databaseService.query).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("SET status = 'failed'"),
+      [document.id, embeddingError.message, userId],
+    );
+
+    expect(databaseService.withTransaction).not.toHaveBeenCalled();
+  });
+
   it('should return 503 when OpenAI credits are exhausted', async () => {
     const document = {
       id: 'document-123',

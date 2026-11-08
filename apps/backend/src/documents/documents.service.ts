@@ -6,6 +6,7 @@ import {
   HttpException,
   InternalServerErrorException,
   ServiceUnavailableException,
+  Logger,
 } from '@nestjs/common';
 import 'multer';
 import OpenAI from 'openai';
@@ -18,6 +19,8 @@ import { EmbeddingsService } from '../embeddings/embeddings.service.js';
 
 @Injectable()
 export class DocumentsService {
+  private readonly logger = new Logger(DocumentsService.name);
+
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly documentProcessingService: DocumentProcessingService,
@@ -217,8 +220,9 @@ export class DocumentsService {
         error instanceof Error ? error.message : 'Unknown processing error';
 
       // 2. Record the processing failure in the database
-      await this.databaseService.query(
-        `
+      try {
+        await this.databaseService.query(
+          `
     UPDATE documents
     SET status = 'failed',
         error_message = $2,
@@ -226,8 +230,16 @@ export class DocumentsService {
     WHERE id = $1
         AND user_id = $3
     `,
-        [id, errorMessage, userId],
-      );
+          [id, errorMessage, userId],
+        );
+      } catch (recordingError) {
+        this.logger.error(
+          `Failed to mark document ${id} as failed`,
+          recordingError instanceof Error
+            ? recordingError.stack
+            : String(recordingError),
+        );
+      }
 
       // 3. Translate OpenAI errors into safe HTTP responses
       if (error instanceof OpenAI.APIConnectionError) {
