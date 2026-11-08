@@ -216,6 +216,54 @@ describe('AppController (e2e)', () => {
         })
         .expect(400);
     });
+
+    it('should rate-limit login requests after five attempts', async () => {
+      authServiceMock.login.mockClear();
+
+      const loginPayload = {
+        email: testUser.email,
+        password: 'TestPassword123',
+      };
+
+      for (let i = 0; i < 5; i++) {
+        const response = await request(app.getHttpServer())
+          .post('/auth/login')
+          .send(loginPayload);
+
+        expect(response.status).toBe(200);
+      }
+
+      const response = await request(app.getHttpServer())
+        .post('/auth/login')
+        .send(loginPayload);
+
+      expect(response.status).toBe(429);
+      expect(authServiceMock.login).toHaveBeenCalledTimes(5);
+    });
+
+    it('should rate-limit registration requests after three attempts', async () => {
+      authServiceMock.register.mockClear();
+
+      const registerPayload = {
+        email: testUser.email,
+        password: 'TestPassword123',
+      };
+
+      for (let i = 0; i < 3; i++) {
+        const response = await request(app.getHttpServer())
+          .post('/auth/register')
+          .send(registerPayload);
+
+        expect(response.status).toBe(201);
+      }
+
+      const response = await request(app.getHttpServer())
+        .post('/auth/register')
+        .send(registerPayload);
+
+      expect(response.status).toBe(429);
+      expect(authServiceMock.register).toHaveBeenCalledTimes(3);
+    });
   });
 
   describe('Document uploads', () => {

@@ -9,6 +9,7 @@ import {
   HttpCode,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 
 import { AuthService } from './auth.service.js';
@@ -24,6 +25,7 @@ export class AuthController {
     private readonly configService: ConfigService,
   ) {}
 
+  @Throttle({ default: { limit: 3, ttl: 3_600_000 } })
   @Post('register')
   async register(
     @Body() registerDto: RegisterDto,
@@ -48,6 +50,7 @@ export class AuthController {
     };
   }
 
+  @Throttle({ default: { limit: 5, ttl: 900_000 } })
   @HttpCode(200)
   @Post('login')
   async login(
