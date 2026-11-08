@@ -4,7 +4,6 @@ import { JwtService } from '@nestjs/jwt';
 import { mkdir, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
@@ -54,19 +53,7 @@ describe('AppController (e2e)', () => {
 
   beforeEach(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          ignoreEnvFile: true,
-          load: [
-            () => ({
-              JWT_SECRET: 'test-secret-key-for-e2e-tests',
-              JWT_EXPIRES_IN: '900',
-            }),
-          ],
-        }),
-        AppModule,
-      ],
+      imports: [AppModule],
     })
       .overrideProvider(DatabaseService)
       .useValue(databaseServiceMock)

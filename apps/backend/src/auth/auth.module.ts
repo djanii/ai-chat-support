@@ -18,6 +18,7 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
       useFactory: (configService: ConfigService) => ({
         secret: configService.getOrThrow<string>('JWT_SECRET'),
         signOptions: {
+          algorithm: 'HS256',
           expiresIn: Number(configService.getOrThrow<string>('JWT_EXPIRES_IN')),
         },
       }),
