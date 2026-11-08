@@ -4,7 +4,7 @@ import { AppModule } from './app.module.js';
 import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 
-import type { Request, Response, NextFunction } from 'express';
+import { originValidationMiddleware } from './common/middleware/origin-validation.middleware.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -20,23 +20,7 @@ async function bootstrap() {
     credentials: true,
   });
 
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    const stateChangingMethods = ['POST', 'PUT', 'PATCH', 'DELETE'];
-
-    if (!stateChangingMethods.includes(req.method)) {
-      return next();
-    }
-
-    const origin = req.headers.origin;
-
-    if (origin && origin !== frontendOrigin) {
-      return res.status(403).json({
-        message: 'Forbidden origin',
-      });
-    }
-
-    next();
-  });
+  app.use(originValidationMiddleware.bind(null, frontendOrigin));
 
   app.use(cookieParser());
 

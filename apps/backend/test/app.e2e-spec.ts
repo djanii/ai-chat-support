@@ -13,7 +13,8 @@ import { AppModule } from './../src/app.module.js';
 import { DatabaseService } from '../src/database/database.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
 import { DocumentsService } from '../src/documents/documents.service.js';
-import { response } from 'express';
+
+import { originValidationMiddleware } from '../src/common/middleware/origin-validation.middleware.js';
 
 const testUser = {
   id: 'user-123',
@@ -77,6 +78,8 @@ describe('AppController (e2e)', () => {
 
     app = moduleFixture.createNestApplication();
 
+    app.use(originValidationMiddleware.bind(null, 'http://localhost:3000'));
+
     app.use(cookieParser());
 
     app.useGlobalPipes(
@@ -125,6 +128,7 @@ describe('AppController (e2e)', () => {
     it('should register a user and set an HTTP-only authentication cookie', async () => {
       const response = await request(app.getHttpServer())
         .post('/auth/register')
+        .set('Origin', 'http://localhost:3000')
         .send({
           email: 'test@example.com',
           password: 'securePassword123',
@@ -151,6 +155,7 @@ describe('AppController (e2e)', () => {
     it('should log in a user and set an authentication cookie', async () => {
       const response = await request(app.getHttpServer())
         .post('/auth/login')
+        .set('Origin', 'http://localhost:3000')
         .send({
           email: 'test@example.com',
           password: 'securePassword123',
@@ -174,6 +179,7 @@ describe('AppController (e2e)', () => {
     it('should clear the authentication cookie on logout', async () => {
       const response = await request(app.getHttpServer())
         .post('/auth/logout')
+        .set('Origin', 'http://localhost:3000')
         .expect(201);
 
       const cookies = response.headers['set-cookie'];
@@ -189,6 +195,7 @@ describe('AppController (e2e)', () => {
     it('should reject registration with an invalid email', () => {
       return request(app.getHttpServer())
         .post('/auth/register')
+        .set('Origin', 'http://localhost:3000')
         .send({
           email: 'not-an-email',
           password: 'securePassword123',
@@ -199,6 +206,7 @@ describe('AppController (e2e)', () => {
     it('should rejects registration with a password shorter than 12 characters', () => {
       return request(app.getHttpServer())
         .post('/auth/register')
+        .set('Origin', 'http://localhost:3000')
         .send({
           email: 'test@example.com',
           password: 'short',
@@ -209,6 +217,7 @@ describe('AppController (e2e)', () => {
     it('should reject registration with unexpected fields', () => {
       return request(app.getHttpServer())
         .post('/auth/register')
+        .set('Origin', 'http://localhost:3000')
         .send({
           email: 'test@example.com',
           password: 'securePassword123',
@@ -228,6 +237,7 @@ describe('AppController (e2e)', () => {
       for (let i = 0; i < 5; i++) {
         const response = await request(app.getHttpServer())
           .post('/auth/login')
+          .set('Origin', 'http://localhost:3000')
           .send(loginPayload);
 
         expect(response.status).toBe(200);
@@ -235,6 +245,7 @@ describe('AppController (e2e)', () => {
 
       const response = await request(app.getHttpServer())
         .post('/auth/login')
+        .set('Origin', 'http://localhost:3000')
         .send(loginPayload);
 
       expect(response.status).toBe(429);
@@ -252,6 +263,7 @@ describe('AppController (e2e)', () => {
       for (let i = 0; i < 3; i++) {
         const response = await request(app.getHttpServer())
           .post('/auth/register')
+          .set('Origin', 'http://localhost:3000')
           .send(registerPayload);
 
         expect(response.status).toBe(201);
@@ -259,10 +271,46 @@ describe('AppController (e2e)', () => {
 
       const response = await request(app.getHttpServer())
         .post('/auth/register')
+        .set('Origin', 'http://localhost:3000')
         .send(registerPayload);
 
       expect(response.status).toBe(429);
       expect(authServiceMock.register).toHaveBeenCalledTimes(3);
+    });
+
+    it('should reject login requests without an Origin header', async () => {
+      authServiceMock.login.mockClear();
+
+      await request(app.getHttpServer())
+        .post('/auth/login')
+        .send({
+          email: 'test@example.com',
+          password: 'password123',
+        })
+        .expect(403)
+        .expect({
+          message: 'Forbidden origin',
+        });
+
+      expect(authServiceMock.login).not.toHaveBeenCalled();
+    });
+
+    it('should reject login requests from an untrusted origin', async () => {
+      authServiceMock.login.mockClear();
+
+      await request(app.getHttpServer())
+        .post('/auth/login')
+        .set('Origin', 'http://malicious-site.com')
+        .send({
+          email: 'test@example.com',
+          password: 'password123',
+        })
+        .expect(403)
+        .expect({
+          message: 'Forbidden origin',
+        });
+
+      expect(authServiceMock.login).not.toHaveBeenCalled();
     });
   });
 
@@ -285,6 +333,7 @@ describe('AppController (e2e)', () => {
 
       await request(app.getHttpServer())
         .post('/documents')
+        .set('Origin', 'http://localhost:3000')
         .set('Cookie', `access_token=${token}`)
         .attach('file', Buffer.from('This is not a PDF'), {
           filename: 'fake.pdf',
@@ -320,6 +369,7 @@ describe('AppController (e2e)', () => {
 
       await request(app.getHttpServer())
         .post('/documents')
+        .set('Origin', 'http://localhost:3000')
         .set('Cookie', `access_token=${token}`)
         .attach('file', Buffer.from([0xc3, 0x28]), {
           filename: 'invalid.txt',
@@ -354,6 +404,7 @@ describe('AppController (e2e)', () => {
       try {
         const response = await request(app.getHttpServer())
           .post('/documents')
+          .set('Origin', 'http://localhost:3000')
           .set('Cookie', `access_token=${token}`)
           .attach('file', Buffer.from('This is a valid UTF-8 document.'), {
             filename: 'valid.txt',
