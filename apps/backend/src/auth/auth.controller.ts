@@ -6,6 +6,7 @@ import {
   Get,
   Req,
   UseGuards,
+  HttpCode,
 } from '@nestjs/common';
 import type { Response } from 'express';
 
@@ -42,6 +43,7 @@ export class AuthController {
     };
   }
 
+  @HttpCode(200)
   @Post('login')
   async login(
     @Body() loginDto: LoginDto,
