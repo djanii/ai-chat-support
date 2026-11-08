@@ -4,8 +4,39 @@ import { AppModule } from './app.module.js';
 import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 
+import type { Request, Response, NextFunction } from 'express';
+
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+
+  const frontendOrigin = process.env.FRONTEND_ORIGIN;
+
+  if (!frontendOrigin) {
+    throw new Error('FRONTEND_ORIGIN is not configured');
+  }
+
+  app.enableCors({
+    origin: frontendOrigin,
+    credentials: true,
+  });
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const stateChangingMethods = ['POST', 'PUT', 'PATCH', 'DELETE'];
+
+    if (!stateChangingMethods.includes(req.method)) {
+      return next();
+    }
+
+    const origin = req.headers.origin;
+
+    if (origin && origin !== frontendOrigin) {
+      return res.status(403).json({
+        message: 'Forbidden origin',
+      });
+    }
+
+    next();
+  });
 
   app.use(cookieParser());
 
