@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
@@ -9,7 +10,6 @@ import { AppModule } from './../src/app.module.js';
 
 import { DatabaseService } from '../src/database/database.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
-import { access } from 'fs';
 
 const testUser = {
   id: 'user-123',
@@ -39,7 +39,19 @@ describe('AppController (e2e)', () => {
 
   beforeEach(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
+      imports: [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          ignoreEnvFile: true,
+          load: [
+            () => ({
+              JWT_SECRET: 'test-secret-key-for-e2e-tests',
+              JWT_EXPIRES_IN: '900',
+            }),
+          ],
+        }),
+        AppModule,
+      ],
     })
       .overrideProvider(DatabaseService)
       .useValue(databaseServiceMock)
@@ -63,7 +75,9 @@ describe('AppController (e2e)', () => {
   });
 
   afterEach(async () => {
-    await app.close();
+    if (app) {
+      await app.close();
+    }
   });
 
   describe('Authentication', () => {
