@@ -8,6 +8,7 @@ import {
   UseGuards,
   HttpCode,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { Response } from 'express';
 
 import { AuthService } from './auth.service.js';
@@ -18,7 +19,10 @@ import type { AuthenticatedRequest } from './interfaces/authenticated-request.in
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly configService: ConfigService,
+  ) {}
 
   @Post('register')
   async register(
@@ -35,7 +39,8 @@ export class AuthController {
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: 15 * 60 * 1000,
+      maxAge:
+        Number(this.configService.getOrThrow<string>('JWT_EXPIRES_IN')) * 1000,
     });
 
     return {
@@ -59,7 +64,8 @@ export class AuthController {
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: 15 * 60 * 1000,
+      maxAge:
+        Number(this.configService.getOrThrow<string>('JWT_EXPIRES_IN')) * 1000,
     });
 
     return {
