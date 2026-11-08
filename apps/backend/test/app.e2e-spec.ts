@@ -1,6 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
 import { JwtService } from '@nestjs/jwt';
+import { mkdir, readdir, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import cookieParser from 'cookie-parser';
@@ -10,6 +12,8 @@ import { AppModule } from './../src/app.module.js';
 
 import { DatabaseService } from '../src/database/database.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
+import { DocumentsService } from '../src/documents/documents.service.js';
+import { response } from 'express';
 
 const testUser = {
   id: 'user-123',
@@ -32,6 +36,16 @@ const authServiceMock = {
     user: testUser,
     accessToken: 'test-access-token',
   }),
+};
+
+const documentsServiceMock = {
+  create: vi.fn().mockResolvedValue({
+    id: 'document-123',
+    filename: 'fake.pdf',
+  }),
+  findAllByUser: vi.fn(),
+  findById: vi.fn(),
+  processDocument: vi.fn(),
 };
 
 describe('AppController (e2e)', () => {
@@ -57,6 +71,8 @@ describe('AppController (e2e)', () => {
       .useValue(databaseServiceMock)
       .overrideProvider(AuthService)
       .useValue(authServiceMock)
+      .overrideProvider(DocumentsService)
+      .useValue(documentsServiceMock)
       .compile();
 
     app = moduleFixture.createNestApplication();
@@ -199,6 +215,134 @@ describe('AppController (e2e)', () => {
           role: 'admin',
         })
         .expect(400);
+    });
+  });
+
+  describe('Document uploads', () => {
+    it('should reject an invalid PDF, delete the uploaded file, and not save metadata', async () => {
+      const uploadDirectory = join(process.cwd(), 'uploads');
+
+      await mkdir(uploadDirectory, { recursive: true });
+
+      const filesBefore = await readdir(uploadDirectory);
+
+      const jwtService = app.get(JwtService, { strict: false });
+
+      const token = await jwtService.signAsync({
+        sub: testUser.id,
+        email: testUser.email,
+      });
+
+      documentsServiceMock.create.mockClear();
+
+      await request(app.getHttpServer())
+        .post('/documents')
+        .set('Cookie', `access_token=${token}`)
+        .attach('file', Buffer.from('This is not a PDF'), {
+          filename: 'fake.pdf',
+          contentType: 'application/pdf',
+        })
+        .expect(400);
+
+      const filesAfter = await readdir(uploadDirectory);
+
+      const newFiles = filesAfter.filter(
+        (filename) => !filesBefore.includes(filename),
+      );
+
+      expect(newFiles).toHaveLength(0);
+      expect(documentsServiceMock.create).not.toHaveBeenCalled();
+    });
+
+    it('should reject a TXT file with invalid UTF-8 and delete the uploaded file', async () => {
+      const uploadDirectory = join(process.cwd(), 'uploads');
+
+      await mkdir(uploadDirectory, { recursive: true });
+
+      const filesBefore = await readdir(uploadDirectory);
+
+      const jwtService = app.get(JwtService, { strict: false });
+
+      const token = await jwtService.signAsync({
+        sub: testUser.id,
+        email: testUser.email,
+      });
+
+      documentsServiceMock.create.mockClear();
+
+      await request(app.getHttpServer())
+        .post('/documents')
+        .set('Cookie', `access_token=${token}`)
+        .attach('file', Buffer.from([0xc3, 0x28]), {
+          filename: 'invalid.txt',
+          contentType: 'text/plain',
+        })
+        .expect(400);
+
+      const filesAfter = await readdir(uploadDirectory);
+
+      const newFiles = filesAfter.filter(
+        (filename) => !filesBefore.includes(filename),
+      );
+
+      expect(newFiles).toHaveLength(0);
+      expect(documentsServiceMock.create).not.toHaveBeenCalled();
+    });
+
+    it('should accept a valid TXT upload', async () => {
+      const uploadDirectory = join(process.cwd(), 'uploads');
+
+      await mkdir(uploadDirectory, { recursive: true });
+
+      const filesBefore = await readdir(uploadDirectory);
+
+      const jwtService = app.get(JwtService, { strict: false });
+
+      const token = await jwtService.signAsync({
+        sub: testUser.id,
+        email: testUser.email,
+      });
+
+      try {
+        const response = await request(app.getHttpServer())
+          .post('/documents')
+          .set('Cookie', `access_token=${token}`)
+          .attach('file', Buffer.from('This is a valid UTF-8 document.'), {
+            filename: 'valid.txt',
+            contentType: 'text/plain',
+          });
+
+        console.log('Upload response:', response.status, response.body);
+
+        expect(response.status).toBe(201);
+
+        expect(documentsServiceMock.create).toHaveBeenCalledWith(
+          testUser.id,
+          expect.objectContaining({
+            originalname: 'valid.txt',
+            mimetype: 'text/plain',
+          }),
+        );
+
+        const filesAfter = await readdir(uploadDirectory);
+
+        const newFiles = filesAfter.filter(
+          (filename) => !filesBefore.includes(filename),
+        );
+
+        expect(newFiles).toHaveLength(1);
+      } finally {
+        // Remove the uploaded test file
+        const filesAfter = await readdir(uploadDirectory);
+
+        const newFiles = filesAfter.filter(
+          (filename) => !filesBefore.includes(filename),
+        );
+
+        await Promise.all(
+          newFiles.map((filename) => unlink(join(uploadDirectory, filename))),
+        );
+      }
     });
   });
 });

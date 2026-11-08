@@ -5,6 +5,37 @@ import { PDFParse } from 'pdf-parse';
 
 @Injectable()
 export class DocumentProcessingService {
+  private validateBuffer(buffer: Buffer, mimeType: string): void {
+    if (mimeType === 'application/pdf') {
+      const signature = buffer.subarray(0, 5).toString('ascii');
+
+      if (signature !== '%PDF-') {
+        throw new BadRequestException('Invalid PDF file');
+      }
+
+      return;
+    }
+
+    if (mimeType === 'text/plain') {
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+      } catch {
+        throw new BadRequestException('Text file must contain valid UTF-8');
+      }
+
+      return;
+    }
+
+    throw new BadRequestException('Unsupported document type');
+  }
+
+  async validateFile(filePath: string, mimeType: string): Promise<void> {
+    const absolutePath = resolve(process.cwd(), filePath);
+    const buffer = await readFile(absolutePath);
+
+    this.validateBuffer(buffer, mimeType);
+  }
+
   async extractText(filePath: string, mimeType: string): Promise<string> {
     // 1. Validate MIME type first
     if (mimeType !== 'application/pdf' && mimeType !== 'text/plain') {
@@ -14,6 +45,8 @@ export class DocumentProcessingService {
     // 2. Read file
     const absolutePath = resolve(process.cwd(), filePath);
     const buffer = await readFile(absolutePath);
+
+    this.validateBuffer(buffer, mimeType);
 
     let extractedText: string;
 

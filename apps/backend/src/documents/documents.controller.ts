@@ -9,12 +9,14 @@ import {
   UploadedFile,
   UseInterceptors,
   UseGuards,
+  Logger,
 } from '@nestjs/common';
 
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 
 import { mkdirSync } from 'node:fs';
+import { unlink } from 'node:fs/promises';
 
 import { extname, join } from 'node:path';
 
@@ -30,6 +32,8 @@ const uploadDirectory = join(process.cwd(), 'uploads');
 @UseGuards(JwtAuthGuard)
 @Controller('documents')
 export class DocumentsController {
+  private readonly logger = new Logger(DocumentsController.name);
+
   constructor(
     private readonly documentsService: DocumentsService,
     private readonly documentProcessingService: DocumentProcessingService,
@@ -80,6 +84,29 @@ export class DocumentsController {
   ) {
     if (!file) {
       throw new BadRequestException('File is required');
+    }
+
+    try {
+      await this.documentProcessingService.validateFile(
+        file.path,
+        file.mimetype,
+      );
+    } catch (error) {
+      console.error('Upload validation error:', error, {
+        filePath: file.path,
+        mimeType: file.mimetype,
+      });
+
+      try {
+        await unlink(file.path);
+      } catch (cleanupError) {
+        this.logger.error(
+          `Failed to remove invalid uploaded file: ${file.path}`,
+          cleanupError,
+        );
+      }
+
+      throw error;
     }
 
     // Save file metadata in PostgreSQL
