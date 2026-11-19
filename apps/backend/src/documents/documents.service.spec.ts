@@ -14,6 +14,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
 import { TextChunkingService } from './text-chunking.service.js';
 import { EmbeddingsService } from '../embeddings/embeddings.service.js';
+import { DocumentProcessingLimiter } from './document-processing-limiter.service.js';
 
 describe('DocumentsService', () => {
   let service: DocumentsService;
@@ -36,6 +37,11 @@ describe('DocumentsService', () => {
     generateEmbeddings: ReturnType<typeof vi.fn>;
   };
 
+  let documentProcessingLimiter: Pick<
+    DocumentProcessingLimiter,
+    'acquire' | 'release'
+  >;
+
   beforeEach(() => {
     databaseService = {
       query: vi.fn(),
@@ -54,11 +60,17 @@ describe('DocumentsService', () => {
       generateEmbeddings: vi.fn(),
     };
 
+    documentProcessingLimiter = {
+      acquire: vi.fn().mockResolvedValue(undefined),
+      release: vi.fn(),
+    };
+
     service = new DocumentsService(
       databaseService as unknown as DatabaseService,
       documentProcessingService as unknown as DocumentProcessingService,
       textChunkingService as unknown as TextChunkingService,
       embeddingsService as unknown as EmbeddingsService,
+      documentProcessingLimiter as DocumentProcessingLimiter,
     );
   });
 

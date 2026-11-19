@@ -1,25 +1,40 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DocumentProcessingService } from './document-processing.service.js';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, mkdir, copyFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 describe('DocumentProcessingService', () => {
   let service: DocumentProcessingService;
+  let testDirectory: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    testDirectory = await mkdtemp(join(tmpdir(), 'document-test-'));
+    await mkdir(join(testDirectory, 'uploads'));
+
+    vi.spyOn(process, 'cwd').mockReturnValue(testDirectory);
+
     service = new DocumentProcessingService();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(testDirectory, { recursive: true, force: true });
   });
 
   describe('validateFile', () => {
     it('should accept a valid PDF signature', async () => {
-      const filePath = fileURLToPath(
+      const fixturePath = fileURLToPath(
         new URL(
           '../../test/fixtures/12b5eb16-1c3d-4060-8a3b-ee2ed6041373.pdf',
           import.meta.url,
         ),
       );
+
+      const filePath = join(testDirectory, 'uploads', 'sample.pdf');
+
+      await copyFile(fixturePath, filePath);
 
       await expect(
         service.validateFile(filePath, 'application/pdf'),
@@ -27,73 +42,57 @@ describe('DocumentProcessingService', () => {
     });
 
     it('should reject a PDF with an invalid signature', async () => {
-      const directory = await mkdtemp(join(tmpdir(), 'document-test-'));
-      const filePath = join(directory, 'fake.pdf');
+      const filePath = join(testDirectory, 'uploads', 'fake.pdf');
 
-      try {
-        await writeFile(filePath, 'This is not a PDF');
+      await writeFile(filePath, 'This is not a PDF');
 
-        await expect(
-          service.validateFile(filePath, 'application/pdf'),
-        ).rejects.toThrow('Invalid PDF file');
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
+      await expect(
+        service.validateFile(filePath, 'application/pdf'),
+      ).rejects.toThrow('Invalid PDF file');
     });
 
     it('should accept a valid UTF-8 text', async () => {
-      const directory = await mkdtemp(join(tmpdir(), 'document-test-'));
-      const filePath = join(directory, 'valid.txt');
+      const filePath = join(testDirectory, 'uploads', 'valid.txt');
 
-      try {
-        await writeFile(filePath, 'Hello, world! čćž');
+      await writeFile(filePath, 'Hello, world! čćž');
 
-        await expect(
-          service.validateFile(filePath, 'text/plain'),
-        ).resolves.toBeUndefined();
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
+      await expect(
+        service.validateFile(filePath, 'text/plain'),
+      ).resolves.toBeUndefined();
     });
 
     it('should reject TXT files containing invalid UTF-8', async () => {
-      const directory = await mkdtemp(join(tmpdir(), 'document-test-'));
-      const filePath = join(directory, 'invalid.txt');
+      const filePath = join(testDirectory, 'uploads', 'invalid.txt');
 
-      try {
-        await writeFile(filePath, Buffer.from([0xc3, 0x28]));
+      await writeFile(filePath, Buffer.from([0xc3, 0x28]));
 
-        await expect(
-          service.validateFile(filePath, 'text/plain'),
-        ).rejects.toThrow('Text file must contain valid UTF-8');
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
+      await expect(
+        service.validateFile(filePath, 'text/plain'),
+      ).rejects.toThrow('Text file must contain valid UTF-8');
     });
   });
 
   it('should extract text from a TXT file', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'document-test-'));
-    const filePath = join(directory, 'sample.txt');
+    const filePath = join(testDirectory, 'uploads', 'sample.txt');
 
-    try {
-      await writeFile(filePath, 'Hello, this is a test document.');
+    await writeFile(filePath, 'Hello, this is a test document.');
 
-      const result = await service.extractText(filePath, 'text/plain');
+    const result = await service.extractText(filePath, 'text/plain');
 
-      expect(result).toBe('Hello, this is a test document.');
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    expect(result).toBe('Hello, this is a test document.');
   });
 
   it('should extract text from a PDF file', async () => {
-    const filePath = fileURLToPath(
+    const fixturePath = fileURLToPath(
       new URL(
         '../../test/fixtures/12b5eb16-1c3d-4060-8a3b-ee2ed6041373.pdf',
         import.meta.url,
       ),
     );
+
+    const filePath = join(testDirectory, 'uploads', 'sample.pdf');
+
+    await copyFile(fixturePath, filePath);
 
     const result = await service.extractText(filePath, 'application/pdf');
 
@@ -101,18 +100,13 @@ describe('DocumentProcessingService', () => {
   });
 
   it('should reject an empty TXT file', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'document-test-'));
-    const filePath = join(directory, 'empty.txt');
+    const filePath = join(testDirectory, 'uploads', 'empty.txt');
 
-    try {
-      await writeFile(filePath, '');
+    await writeFile(filePath, '');
 
-      await expect(service.extractText(filePath, 'text/plain')).rejects.toThrow(
-        'Document contains no extractable text',
-      );
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    await expect(service.extractText(filePath, 'text/plain')).rejects.toThrow(
+      'Document contains no extractable text',
+    );
   });
 
   it('should reject unsupported MIME types', async () => {

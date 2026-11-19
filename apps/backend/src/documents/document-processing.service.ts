@@ -1,10 +1,27 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { resolve, relative, isAbsolute, sep } from 'node:path';
 import { PDFParse } from 'pdf-parse';
 
 @Injectable()
 export class DocumentProcessingService {
+  private resolveUploadPath(filePath: string): string {
+    const uploadDirectory = resolve(process.cwd(), 'uploads');
+    const absolutePath = resolve(process.cwd(), filePath);
+    const relativePath = relative(uploadDirectory, absolutePath);
+
+    if (
+      !relativePath ||
+      relativePath === '..' ||
+      relativePath.startsWith(`..${sep}`) ||
+      isAbsolute(relativePath)
+    ) {
+      throw new BadRequestException('Invalid document storage path');
+    }
+
+    return absolutePath;
+  }
+
   private validateBuffer(buffer: Buffer, mimeType: string): void {
     if (mimeType === 'application/pdf') {
       const signature = buffer.subarray(0, 5).toString('ascii');
@@ -30,7 +47,7 @@ export class DocumentProcessingService {
   }
 
   async validateFile(filePath: string, mimeType: string): Promise<void> {
-    const absolutePath = resolve(process.cwd(), filePath);
+    const absolutePath = this.resolveUploadPath(filePath);
     const buffer = await readFile(absolutePath);
 
     this.validateBuffer(buffer, mimeType);
@@ -43,7 +60,7 @@ export class DocumentProcessingService {
     }
 
     // 2. Read file
-    const absolutePath = resolve(process.cwd(), filePath);
+    const absolutePath = this.resolveUploadPath(filePath);
     const buffer = await readFile(absolutePath);
 
     this.validateBuffer(buffer, mimeType);
@@ -53,6 +70,12 @@ export class DocumentProcessingService {
     // 3. Extract text
     if (mimeType === 'application/pdf') {
       const parser = new PDFParse({ data: buffer });
+      const info = await parser.getInfo();
+      console.log(info);
+
+      if (info.total > 100) {
+        throw new BadRequestException('PDF cannot contain more than 100 pages');
+      }
 
       try {
         const result = await parser.getText();

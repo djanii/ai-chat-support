@@ -92,10 +92,7 @@ export class DocumentsController {
         file.mimetype,
       );
     } catch (error) {
-      console.error('Upload validation error:', error, {
-        filePath: file.path,
-        mimeType: file.mimetype,
-      });
+      this.logger.error('Upload validation failed', error);
 
       try {
         await unlink(file.path);

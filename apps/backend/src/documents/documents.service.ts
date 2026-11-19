@@ -16,6 +16,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
 import { TextChunkingService } from './text-chunking.service.js';
 import { EmbeddingsService } from '../embeddings/embeddings.service.js';
+import { DocumentProcessingLimiter } from './document-processing-limiter.service.js';
 
 @Injectable()
 export class DocumentsService {
@@ -26,6 +27,7 @@ export class DocumentsService {
     private readonly documentProcessingService: DocumentProcessingService,
     private readonly textChunkingService: TextChunkingService,
     private readonly embeddingsService: EmbeddingsService,
+    private readonly documentProcessingLimiter: DocumentProcessingLimiter,
   ) {}
 
   async create(userId: string, file: Express.Multer.File) {
@@ -117,9 +119,12 @@ export class DocumentsService {
   }
 
   async processDocument(id: string, userId: string) {
-    // 1. Atomically claim the document for processing
-    const claimResult = await this.databaseService.query(
-      `
+    await this.documentProcessingLimiter.acquire();
+
+    try {
+      // 1. Atomically claim the document for processing
+      const claimResult = await this.databaseService.query(
+        `
     UPDATE documents
     SET status = 'processing',
         error_message = NULL,
@@ -129,52 +134,52 @@ export class DocumentsService {
       AND status IN ('pending', 'failed')
     RETURNING id, storage_key, mime_type
     `,
-      [id, userId],
-    );
-
-    // 2. Handle documents that could not be claimed
-    if (claimResult.rowCount === 0) {
-      const document = await this.findById(id, userId);
-
-      throw new ConflictException(
-        `Document cannot be processed because its current status is '${document.status}'`,
-      );
-    }
-
-    const document = claimResult.rows[0];
-
-    try {
-      // 3. Extract text from stored file
-      const text = await this.documentProcessingService.extractText(
-        document.storage_key,
-        document.mime_type,
+        [id, userId],
       );
 
-      // 4. Split extracted text into token-based chunks
-      const chunks = this.textChunkingService.chunkText(text);
+      // 2. Handle documents that could not be claimed
+      if (claimResult.rowCount === 0) {
+        const document = await this.findById(id, userId);
 
-      // 5. Generate embeddings for all chunks
-      const embeddings = await this.embeddingsService.generateEmbeddings(
-        chunks.map((chunk) => chunk.content),
-      );
-
-      if (embeddings.length !== chunks.length) {
-        throw new Error('Embedding count does not match chunk count');
+        throw new ConflictException(
+          `Document cannot be processed because its current status is '${document.status}'`,
+        );
       }
 
-      // 6. Replace existing chunks and embeddings atomically
-      await this.databaseService.withTransaction(async (client) => {
-        await client.query(
-          'DELETE FROM document_chunks WHERE document_id = $1',
-          [id],
+      const document = claimResult.rows[0];
+
+      try {
+        // 3. Extract text from stored file
+        const text = await this.documentProcessingService.extractText(
+          document.storage_key,
+          document.mime_type,
         );
 
-        for (let i = 0; i < chunks.length; i++) {
-          const chunk = chunks[i];
-          const embedding = embeddings[i];
+        // 4. Split extracted text into token-based chunks
+        const chunks = this.textChunkingService.chunkText(text);
 
+        // 5. Generate embeddings for all chunks
+        const embeddings = await this.embeddingsService.generateEmbeddings(
+          chunks.map((chunk) => chunk.content),
+        );
+
+        if (embeddings.length !== chunks.length) {
+          throw new Error('Embedding count does not match chunk count');
+        }
+
+        // 6. Replace existing chunks and embeddings atomically
+        await this.databaseService.withTransaction(async (client) => {
           await client.query(
-            `
+            'DELETE FROM document_chunks WHERE document_id = $1',
+            [id],
+          );
+
+          for (let i = 0; i < chunks.length; i++) {
+            const chunk = chunks[i];
+            const embedding = embeddings[i];
+
+            await client.query(
+              `
           INSERT INTO document_chunks (
             document_id,
             chunk_index,
@@ -184,20 +189,20 @@ export class DocumentsService {
           )
           VALUES ($1, $2, $3, $4, $5::vector)
           `,
-            [
-              id,
-              chunk.chunkIndex,
-              chunk.content,
-              chunk.tokenCount,
-              `[${embedding.join(',')}]`,
-            ],
-          );
-        }
-      });
+              [
+                id,
+                chunk.chunkIndex,
+                chunk.content,
+                chunk.tokenCount,
+                `[${embedding.join(',')}]`,
+              ],
+            );
+          }
+        });
 
-      // 7. Mark document as successfully processed
-      await this.databaseService.query(
-        `
+        // 7. Mark document as successfully processed
+        const completionResult = await this.databaseService.query(
+          `
       UPDATE documents
       SET status = 'completed',
           error_message = NULL,
@@ -206,23 +211,27 @@ export class DocumentsService {
       WHERE id = $1
         AND user_id = $2
       `,
-        [id, userId],
-      );
+          [id, userId],
+        );
 
-      return {
-        documentId: id,
-        status: 'completed',
-        chunksCreated: chunks.length,
-      };
-    } catch (error) {
-      // 1. Preserve the original error for internal debugging
-      const errorMessage =
-        error instanceof Error ? error.message : 'Unknown processing error';
+        if (completionResult.rowCount !== 1) {
+          throw new NotFoundException('Document not found');
+        }
 
-      // 2. Record the processing failure in the database
-      try {
-        await this.databaseService.query(
-          `
+        return {
+          documentId: id,
+          status: 'completed',
+          chunksCreated: chunks.length,
+        };
+      } catch (error) {
+        // 1. Preserve the original error for internal debugging
+        const errorMessage =
+          error instanceof Error ? error.message : 'Unknown processing error';
+
+        // 2. Record the processing failure in the database
+        try {
+          await this.databaseService.query(
+            `
     UPDATE documents
     SET status = 'failed',
         error_message = $2,
@@ -230,46 +239,49 @@ export class DocumentsService {
     WHERE id = $1
         AND user_id = $3
     `,
-          [id, errorMessage, userId],
-        );
-      } catch (recordingError) {
-        this.logger.error(
-          `Failed to mark document ${id} as failed`,
-          recordingError instanceof Error
-            ? recordingError.stack
-            : String(recordingError),
-        );
-      }
+            [id, errorMessage, userId],
+          );
+        } catch (recordingError) {
+          this.logger.error(
+            `Failed to mark document ${id} as failed`,
+            recordingError instanceof Error
+              ? recordingError.stack
+              : String(recordingError),
+          );
+        }
 
-      // 3. Translate OpenAI errors into safe HTTP responses
-      if (error instanceof OpenAI.APIConnectionError) {
-        throw new ServiceUnavailableException(
-          'The embedding service is temporarily unavailable',
-        );
-      }
-
-      if (error instanceof OpenAI.APIError) {
-        if (
-          error.status === 429 ||
-          (error.status !== undefined && error.status >= 500)
-        ) {
+        // 3. Translate OpenAI errors into safe HTTP responses
+        if (error instanceof OpenAI.APIConnectionError) {
           throw new ServiceUnavailableException(
             'The embedding service is temporarily unavailable',
           );
         }
 
-        throw new BadGatewayException(
-          'The embedding service could not process the request',
-        );
-      }
+        if (error instanceof OpenAI.APIError) {
+          if (
+            error.status === 429 ||
+            (error.status !== undefined && error.status >= 500)
+          ) {
+            throw new ServiceUnavailableException(
+              'The embedding service is temporarily unavailable',
+            );
+          }
 
-      // 4. Preserve existing NestJS HTTP exceptions
-      if (error instanceof HttpException) {
-        throw error;
-      }
+          throw new BadGatewayException(
+            'The embedding service could not process the request',
+          );
+        }
 
-      // 5. Unexpected errors remain internal server errors
-      throw new InternalServerErrorException('Document processing failed');
+        // 4. Preserve existing NestJS HTTP exceptions
+        if (error instanceof HttpException) {
+          throw error;
+        }
+
+        // 5. Unexpected errors remain internal server errors
+        throw new InternalServerErrorException('Document processing failed');
+      }
+    } finally {
+      this.documentProcessingLimiter.release();
     }
   }
 }
