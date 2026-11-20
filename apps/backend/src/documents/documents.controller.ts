@@ -10,6 +10,7 @@ import {
   UseInterceptors,
   UseGuards,
   Logger,
+  Body,
 } from '@nestjs/common';
 
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -23,6 +24,8 @@ import { extname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DocumentsService } from './documents.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
+import { DocumentRetrievalService } from './document-retrieval.service.js';
+import { SearchDocumentsDto } from '../auth/dto/search-documents.dto.js';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import type { AuthenticatedRequest } from '../auth/interfaces/authenticated-request.interface.js';
@@ -37,6 +40,7 @@ export class DocumentsController {
   constructor(
     private readonly documentsService: DocumentsService,
     private readonly documentProcessingService: DocumentProcessingService,
+    private readonly documentRetrievalService: DocumentRetrievalService,
   ) {}
 
   @Post()
@@ -143,5 +147,17 @@ export class DocumentsController {
       filename: document.filename,
       text,
     };
+  }
+
+  @Post('search')
+  async searchDocuments(
+    @Body() searchDto: SearchDocumentsDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.documentRetrievalService.searchDocuments(
+      searchDto.question,
+      request.user.id,
+      searchDto.limit ?? 5,
+    );
   }
 }

@@ -7,6 +7,7 @@ import { DocumentsService } from './documents.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
 import { TextChunkingService } from './text-chunking.service.js';
 import { DocumentProcessingLimiter } from './document-processing-limiter.service.js';
+import { DocumentRetrievalService } from './document-retrieval.service.js';
 
 import { AuthModule } from '../auth/auth.module.js';
 
@@ -18,6 +19,7 @@ import { AuthModule } from '../auth/auth.module.js';
     DocumentProcessingService,
     TextChunkingService,
     DocumentProcessingLimiter,
+    DocumentRetrievalService,
   ],
 })
 export class DocumentsModule {}
