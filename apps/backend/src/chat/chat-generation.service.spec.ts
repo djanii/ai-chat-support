@@ -55,7 +55,10 @@ describe('ChatGenerationService', () => {
 
   it('should generate an answer using the Responses API', async () => {
     createMock.mockResolvedValue({
-      output_text: 'The answer is 42.',
+      output_text: JSON.stringify({
+        answer: 'The answer is 42.',
+        citations: ['S1'],
+      }),
     });
 
     const result = await service.generateAnswer(
@@ -63,11 +66,21 @@ describe('ChatGenerationService', () => {
       '[S1] The answer is 42.',
     );
 
-    expect(result).toBe('The answer is 42.');
+    expect(result).toEqual({
+      answer: 'The answer is 42.',
+      citations: ['S1'],
+    });
 
     expect(createMock).toHaveBeenCalledWith(
       expect.objectContaining({
         model: 'gpt-6-luna',
+        text: {
+          format: expect.objectContaining({
+            type: 'json_schema',
+            name: 'generated_answer',
+            strict: true,
+          }),
+        },
         instructions: expect.any(String),
         input: expect.stringContaining('What is the answer?'),
       }),
@@ -86,5 +99,15 @@ describe('ChatGenerationService', () => {
     await expect(
       service.generateAnswer('What is the answer?', '[S1] Reference material.'),
     ).rejects.toThrow('OpenAI API request failed');
+  });
+
+  it('should reject invalid JSON returned by OpenAI', async () => {
+    createMock.mockResolvedValue({
+      output_text: 'This is not valid JSON',
+    });
+
+    await expect(
+      service.generateAnswer('What is the answer?', '[S1] Reference material.'),
+    ).rejects.toThrow();
   });
 });

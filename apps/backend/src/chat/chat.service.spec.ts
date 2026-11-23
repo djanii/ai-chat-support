@@ -32,15 +32,19 @@ describe('ChatService', () => {
   it('should retrieve relevant chunks and generate an answer', async () => {
     documentRetrievalService.searchDocuments.mockResolvedValue([
       {
+        id: 'chunk-123',
+        document_id: 'document-123',
         filename: 'refund-policy.pdf',
         chunk_index: 2,
         content: 'Customers can request a refund within 30 days.',
+        distance: 0.15,
       },
     ]);
 
-    chatGenerationService.generateAnswer.mockResolvedValue(
-      'Customers can request a refund within 30 days. [S1]',
-    );
+    chatGenerationService.generateAnswer.mockResolvedValue({
+      answer: 'Customers can request a refund within 30 days.',
+      citations: ['S1', 'S999'],
+    });
 
     const result = await service.ask('What is the refund policy?', 'user-123');
 
@@ -55,7 +59,16 @@ describe('ChatService', () => {
       expect.stringContaining('[S1]'),
     );
 
-    expect(result).toBe('Customers can request a refund within 30 days. [S1]');
+    expect(result).toEqual({
+      answer: 'Customers can request a refund within 30 days.',
+      sources: [
+        {
+          documentId: 'document-123',
+          filename: 'refund-policy.pdf',
+          chunkIndex: 2,
+        },
+      ],
+    });
   });
 
   it('should not generate an answer when no relevant chunks are found', async () => {
@@ -63,9 +76,11 @@ describe('ChatService', () => {
 
     const result = await service.ask('What is the refund policy?', 'user-123');
 
-    expect(result).toBe(
-      'I could not find relevant information in your uploaded documents.',
-    );
+    expect(result).toEqual({
+      answer:
+        'I could not find relevant information in your uploaded documents.',
+      sources: [],
+    });
 
     expect(chatGenerationService.generateAnswer).not.toHaveBeenCalled();
   });
@@ -73,18 +88,27 @@ describe('ChatService', () => {
   it('should include retrieved document content in the generation context', async () => {
     documentRetrievalService.searchDocuments.mockResolvedValue([
       {
+        id: 'chunk-123',
+        document_id: 'document-123',
         filename: 'refund-policy.pdf',
         chunk_index: 2,
         content: 'Customers can request a refund within 30 days.',
+        distance: 0.15,
       },
       {
+        id: 'chunk-456',
+        document_id: 'document-456',
         filename: 'shipping-guide.pdf',
         chunk_index: 4,
         content: 'Standard shipping takes 3-5 business days.',
+        distance: 0.2,
       },
     ]);
 
-    chatGenerationService.generateAnswer.mockResolvedValue('Answer');
+    chatGenerationService.generateAnswer.mockResolvedValue({
+      answer: 'Answer',
+      citations: ['S1', 'S2'],
+    });
 
     await service.ask('What are the policies?', 'user-123');
 
@@ -96,5 +120,27 @@ describe('ChatService', () => {
     expect(context).toContain('shipping-guide.pdf');
     expect(context).toContain('Customers can request a refund within 30 days.');
     expect(context).toContain('Standard shipping takes 3-5 business days.');
+  });
+
+  it('should remove duplicate citations from the sources', async () => {
+    documentRetrievalService.searchDocuments.mockResolvedValue([
+      {
+        id: 'chunk-123',
+        document_id: 'document-123',
+        filename: 'refund-policy.pdf',
+        chunk_index: 2,
+        content: 'Refunds are available within 30 days.',
+        distance: 0.15,
+      },
+    ]);
+
+    chatGenerationService.generateAnswer.mockResolvedValue({
+      answer: 'Refunds are available within 30 days.',
+      citations: ['S1', 'S1'],
+    });
+
+    const result = await service.ask('What is the refund policy?', 'user-123');
+
+    expect(result.sources).toHaveLength(1);
   });
 });

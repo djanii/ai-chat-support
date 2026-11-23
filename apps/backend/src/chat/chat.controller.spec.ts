@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatController } from './chat.controller.js';
 import { ChatService } from './chat.service.js';
 import type { AuthenticatedRequest } from '../auth/interfaces/authenticated-request.interface.js';
-import { Chat } from 'openai/resources/index.mjs';
 
 describe('ChatController', () => {
   let controller: ChatController;
@@ -20,7 +19,16 @@ describe('ChatController', () => {
   });
 
   it('should forward the question and authenticated user ID to ChatService', async () => {
-    chatService.ask.mockResolvedValue('Your answer.');
+    chatService.ask.mockResolvedValue({
+      answer: 'Your answer.',
+      sources: [
+        {
+          documentId: 'document-123',
+          filename: 'refund-policy.pdf',
+          chunkIndex: 2,
+        },
+      ],
+    });
 
     const request = {
       user: {
@@ -38,11 +46,23 @@ describe('ChatController', () => {
       'user-123',
     );
 
-    expect(result).toBe('Your answer.');
+    expect(result).toEqual({
+      answer: 'Your answer.',
+      sources: [
+        {
+          documentId: 'document-123',
+          filename: 'refund-policy.pdf',
+          chunkIndex: 2,
+        },
+      ],
+    });
   });
 
   it('should ignore a userId supplied in the request body', async () => {
-    chatService.ask.mockResolvedValue('Your answer.');
+    chatService.ask.mockResolvedValue({
+      answer: 'Your answer.',
+      sources: [],
+    });
 
     const request = {
       user: {
@@ -63,6 +83,9 @@ describe('ChatController', () => {
       'authenticated-user-123',
     );
 
-    expect(result).toBe('Your answer.');
+    expect(result).toEqual({
+      answer: 'Your answer.',
+      sources: [],
+    });
   });
 });

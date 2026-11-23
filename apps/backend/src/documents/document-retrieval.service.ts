@@ -2,6 +2,15 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { EmbeddingsService } from '../embeddings/embeddings.service.js';
 
+export interface RetrievedChunk {
+  id: string;
+  content: string;
+  chunk_index: number;
+  document_id: string;
+  filename: string;
+  distance: number;
+}
+
 @Injectable()
 export class DocumentRetrievalService {
   constructor(
@@ -13,7 +22,7 @@ export class DocumentRetrievalService {
     question: string,
     userId: string,
     limit: number = 5,
-  ): Promise<Record<string, unknown>[]> {
+  ): Promise<RetrievedChunk[]> {
     if (!question.trim()) {
       throw new BadRequestException('Question cannot be empty.');
     }
@@ -43,7 +52,7 @@ export class DocumentRetrievalService {
 
     const embeddingVector = `[${questionEmbedding.join(',')}]`;
 
-    const result = await this.databaseService.query(
+    const result = await this.databaseService.query<RetrievedChunk>(
       `
       SELECT
         dc.id,
