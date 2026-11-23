@@ -21,5 +21,6 @@ import { AuthModule } from '../auth/auth.module.js';
     DocumentProcessingLimiter,
     DocumentRetrievalService,
   ],
+  exports: [DocumentRetrievalService],
 })
 export class DocumentsModule {}

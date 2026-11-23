@@ -2,6 +2,7 @@ export function validateEnvironment(config: Record<string, unknown>) {
   const jwtSecret = config.JWT_SECRET;
   const jwtExpiresIn = config.JWT_EXPIRES_IN;
   const frontendOrigin = config.FRONTEND_ORIGIN;
+  const chatModel = config.OPENAI_CHAT_MODEL;
 
   if (typeof jwtSecret !== 'string' || jwtSecret.length < 32) {
     throw new Error('JWT_SECRET must be at least 32 characters long');
@@ -33,6 +34,10 @@ export function validateEnvironment(config: Record<string, unknown>) {
     throw new Error(
       'FRONTEND_ORIGIN must be an HTTP or HTTPS origin without a path',
     );
+  }
+
+  if (typeof chatModel !== 'string' || chatModel.trim().length === 0) {
+    throw new Error('OPENAI_CHAT_MODEL must be configured');
   }
 
   return config;

@@ -6,6 +6,7 @@ describe('validateEnvironment', () => {
     JWT_SECRET: 'a'.repeat(64),
     JWT_EXPIRES_IN: '900',
     FRONTEND_ORIGIN: 'http://localhost:3000',
+    OPENAI_CHAT_MODEL: 'gpt-6-luna',
   };
 
   it('should accept valid configuration', () => {
