@@ -143,4 +143,82 @@ describe('ChatService', () => {
 
     expect(result.sources).toHaveLength(1);
   });
+
+  it('should return an answer without sources when context is insufficient', async () => {
+    documentRetrievalService.searchDocuments.mockResolvedValue([
+      {
+        id: 'chunk-123',
+        document_id: 'document-123',
+        filename: 'shipping-guide.pdf',
+        chunk_index: 0,
+        content: 'Standard shipping takes 3-5 business days.',
+        distance: 0.15,
+      },
+    ]);
+
+    chatGenerationService.generateAnswer.mockResolvedValue({
+      answer:
+        'I could not find enough information in the provided reference material.',
+      citations: [],
+    });
+
+    const result = await service.ask(
+      'How much does shipping cost?',
+      'user-123',
+    );
+
+    expect(result).toEqual({
+      answer:
+        'I could not find enough information in your uploaded documents to answer that question.',
+      sources: [],
+    });
+  });
+
+  it('should reject citations that do not correspond to retrieved chunks', async () => {
+    documentRetrievalService.searchDocuments.mockResolvedValue([
+      {
+        id: 'chunk-123',
+        document_id: 'document-123',
+        filename: 'refund-policy.pdf',
+        chunk_index: 0,
+        content: 'Refunds are available within 30 days.',
+        distance: 0.15,
+      },
+    ]);
+
+    chatGenerationService.generateAnswer.mockResolvedValue({
+      answer: 'The answer is 42.',
+      citations: ['S999'],
+    });
+
+    const result = await service.ask('What is the answer?', 'user-123');
+
+    expect(result.sources).toEqual([]);
+  });
+
+  it('should return insufficient information when no valid citations exist', async () => {
+    documentRetrievalService.searchDocuments.mockResolvedValue([
+      {
+        id: 'chunk-123',
+        document_id: 'document-123',
+        filename: 'refund-policy.pdf',
+        chunk_index: 0,
+        content: 'Refunds are available within 30 days.',
+        distance: 0.15,
+      },
+    ]);
+
+    chatGenerationService.generateAnswer.mockResolvedValue({
+      answer: 'The answer is 42.',
+      citations: ['S999'],
+    });
+
+    const result = await service.ask('What is the answer?', 'user-123');
+
+    expect(result).toEqual({
+      answer:
+        'I could not find enough information in your uploaded documents to answer that question.',
+      sources: [],
+    });
+  });
 });

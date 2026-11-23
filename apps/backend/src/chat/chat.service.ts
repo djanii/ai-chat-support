@@ -71,6 +71,14 @@ export class ChatService {
         };
       });
 
+    if (sources.length === 0) {
+      return {
+        answer:
+          'I could not find enough information in your uploaded documents to answer that question.',
+        sources: [],
+      };
+    }
+
     return {
       answer: generatedAnswer.answer,
       sources,
