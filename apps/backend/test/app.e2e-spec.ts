@@ -398,8 +398,6 @@ describe('AppController (e2e)', () => {
             contentType: 'text/plain',
           });
 
-        console.log('Upload response:', response.status, response.body);
-
         expect(response.status).toBe(201);
 
         expect(documentsServiceMock.create).toHaveBeenCalledWith(

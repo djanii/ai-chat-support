@@ -11,6 +11,7 @@ import {
   UseGuards,
   Logger,
   Body,
+  HttpException,
 } from '@nestjs/common';
 
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -96,8 +97,12 @@ export class DocumentsController {
         file.mimetype,
       );
     } catch (error) {
-      this.logger.error('Upload validation failed', error);
-
+      this.logger.warn(
+        'Upload validation failed',
+        error instanceof HttpException
+          ? error.message
+          : 'Unknown validation error',
+      );
       try {
         await unlink(file.path);
       } catch (cleanupError) {
