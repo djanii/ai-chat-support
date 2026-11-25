@@ -172,4 +172,176 @@ describe('DocumentsService integration', () => {
       ]);
     }
   });
+
+  it('should mark a document as failed when embedding generation fails', async () => {
+    const email = `documents-failure-${crypto.randomUUID()}@example.com`;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      const documentResult = await databaseService.query(
+        `
+        INSERT INTO documents (
+            user_id,
+            filename,
+            storage_key,
+            mime_type,
+            file_size
+        )
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id
+        `,
+        [
+          userId,
+          'failure-test.txt',
+          'uploads/failure-test.txt',
+          'text/plain',
+          100,
+        ],
+      );
+
+      const documentId = documentResult.rows[0].id;
+
+      documentProcessingMock.extractText.mockResolvedValue(
+        'This document will fail during embedding generation.',
+      );
+
+      embeddingsMock.generateEmbeddings.mockRejectedValue(
+        new Error('Simulated embedding failure'),
+      );
+
+      await expect(
+        documentsService.processDocument(documentId, userId),
+      ).rejects.toThrow('Document processing failed');
+
+      const documentStatus = await databaseService.query(
+        `
+        SELECT status, error_message
+        FROM documents
+        WHERE id = $1
+        `,
+        [documentId],
+      );
+
+      expect(documentStatus.rows[0]).toEqual({
+        status: 'failed',
+        error_message: 'Simulated embedding failure',
+      });
+    } finally {
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
+    }
+  });
+
+  it('should preserve existing chunks when chunk replacement fails', async () => {
+    const email = `${crypto.randomUUID()}@example.com`;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      const documentResult = await databaseService.query(
+        `
+        INSERT INTO documents (
+            user_id,
+            filename,
+            storage_key,
+            mime_type,
+            file_size,
+            status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+        `,
+        [
+          userId,
+          'rollback-test.txt',
+          'uploads/rollback-test.txt',
+          'text/plain',
+          100,
+          'failed',
+        ],
+      );
+
+      const documentId = documentResult.rows[0].id;
+
+      await databaseService.query(
+        `
+        INSERT INTO document_chunks (
+            document_id,
+            chunk_index,
+            content,
+            token_count,
+            embedding
+        )
+        VALUES ($1, $2, $3, $4, $5::vector)
+        `,
+        [
+          documentId,
+          0,
+          'This is the original chunk.',
+          5,
+          `[${Array(1536).fill(0.1).join(',')}]`,
+        ],
+      );
+
+      documentProcessingMock.extractText.mockResolvedValue(
+        'This is the replacement document content.',
+      );
+
+      embeddingsMock.generateEmbeddings.mockResolvedValue([[0.1, 0.2]]);
+
+      await expect(
+        documentsService.processDocument(documentId, userId),
+      ).rejects.toThrow('Document processing failed');
+
+      const chunksResult = await databaseService.query(
+        `
+        SELECT chunk_index, content
+        FROM document_chunks
+        WHERE document_id = $1
+        `,
+        [documentId],
+      );
+
+      expect(chunksResult.rows).toHaveLength(1);
+      expect(chunksResult.rows[0]).toEqual({
+        chunk_index: 0,
+        content: 'This is the original chunk.',
+      });
+
+      const documentStatus = await databaseService.query(
+        `
+        SELECT status
+        FROM documents
+        WHERE id = $1
+        `,
+        [documentId],
+      );
+
+      expect(documentStatus.rows[0].status).toBe('failed');
+    } finally {
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
+    }
+  });
 });
