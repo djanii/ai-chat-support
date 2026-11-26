@@ -67,7 +67,7 @@ export class DocumentRetrievalService {
       WHERE d.user_id = $2
         AND dc.embedding IS NOT NULL
         AND d.status = 'completed'
-      ORDER BY dc.embedding <=> $1::vector ASC
+      ORDER BY dc.embedding <=> $1::vector ASC, dc.id ASC
       LIMIT $3  
       `,
       [embeddingVector, userId, limit],

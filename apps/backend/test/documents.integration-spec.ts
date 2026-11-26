@@ -7,11 +7,14 @@ import { DocumentProcessingService } from '../src/documents/document-processing.
 import { TextChunkingService } from '../src/documents/text-chunking.service.js';
 import { EmbeddingsService } from '../src/embeddings/embeddings.service.js';
 import { DocumentProcessingLimiter } from '../src/documents/document-processing-limiter.service.js';
+import { DocumentRetrievalService } from '../src/documents/document-retrieval.service.js';
 
 describe('DocumentsService integration', () => {
   let databaseService: DatabaseService;
 
   let documentsService: DocumentsService;
+
+  let documentRetrievalService: DocumentRetrievalService;
 
   const documentProcessingMock = {
     extractText: vi.fn(),
@@ -62,6 +65,11 @@ describe('DocumentsService integration', () => {
       new TextChunkingService(),
       embeddingsService,
       new DocumentProcessingLimiter(),
+    );
+
+    documentRetrievalService = new DocumentRetrievalService(
+      databaseService,
+      embeddingsService,
     );
   });
 
@@ -413,6 +421,204 @@ describe('DocumentsService integration', () => {
         'DELETE FROM users WHERE email = $1 OR email = $2',
         [ownerEmail, otherUserEmail],
       );
+    }
+  });
+
+  it('should only retrieve chunks belonging to the requesting user', async () => {
+    const ownerEmail = `${crypto.randomUUID()}@example.com`;
+    const otherUserEmail = `${crypto.randomUUID()}@example.com`;
+
+    try {
+      const ownerResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [ownerEmail, 'test-password-hash'],
+      );
+
+      const ownerId = ownerResult.rows[0].id;
+
+      const otherUserResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [otherUserEmail, 'test-password-hash'],
+      );
+
+      const otherUserId = otherUserResult.rows[0].id;
+
+      const ownerDocument = await databaseService.query(
+        `
+        INSERT INTO documents (
+          user_id, 
+          filename, 
+          storage_key, 
+          mime_type, 
+          file_size, 
+          status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+        `,
+        [
+          ownerId,
+          'owner-document.txt',
+          'uploads/owner-document.txt',
+          'text/plain',
+          100,
+          'completed',
+        ],
+      );
+
+      const otherDocument = await databaseService.query(
+        `
+        INSERT INTO documents (
+          user_id, 
+          filename, 
+          storage_key, 
+          mime_type, 
+          file_size, 
+          status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+        `,
+        [
+          otherUserId,
+          'other-document.txt',
+          'uploads/other-document.txt',
+          'text/plain',
+          100,
+          'completed',
+        ],
+      );
+
+      const ownerDocumentId = ownerDocument.rows[0].id;
+      const otherDocumentId = otherDocument.rows[0].id;
+
+      const embedding = `[${Array(1536).fill(0.1).join(',')}]`;
+
+      await databaseService.query(
+        `
+        INSERT INTO document_chunks (
+          document_id, 
+          chunk_index, 
+          content, 
+          token_count, 
+          embedding
+        )
+        VALUES
+          ($1, 0, $2, $3, $5::vector),
+          ($4, 0, $6, $7, $5::vector)
+        `,
+        [
+          ownerDocumentId,
+          'Private content belonging to owner.',
+          6,
+          otherDocumentId,
+          embedding,
+          'Private content belonging to another user.',
+          7,
+        ],
+      );
+
+      embeddingsMock.generateEmbeddings.mockResolvedValue([
+        Array(1536).fill(0.1),
+      ]);
+
+      const results = await documentRetrievalService.searchDocuments(
+        'Find my documents',
+        ownerId,
+      );
+
+      expect(results).toHaveLength(1);
+
+      expect(results[0]).toMatchObject({
+        document_id: ownerDocumentId,
+        filename: 'owner-document.txt',
+        content: 'Private content belonging to owner.',
+      });
+
+      expect(
+        results.some((chunk) => chunk.document_id === otherDocumentId),
+      ).toBe(false);
+    } finally {
+      await databaseService.query(
+        'DELETE FROM users WHERE email = $1 OR email = $2',
+        [ownerEmail, otherUserEmail],
+      );
+    }
+  });
+
+  it('should exclude documents that have not completed processing', async () => {
+    const email = `${crypto.randomUUID()}@example.com`;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      const documentResult = await databaseService.query(
+        `
+        INSERT INTO documents (
+          user_id, 
+          filename, 
+          storage_key, 
+          mime_type, 
+          file_size, 
+          status
+        )
+        VALUES
+          ($1, 'pending.txt', 'uploads/pending.txt', 'text/plain', 100, 'pending'),
+          ($1, 'failed.txt', 'uploads/failed.txt', 'text/plain', 100, 'failed')
+        RETURNING id, status
+        `,
+        [userId],
+      );
+
+      const embedding = `[${Array(1536).fill(0.1).join(',')}]`;
+
+      for (const document of documentResult.rows) {
+        await databaseService.query(
+          `
+          INSERT INTO document_chunks (
+            document_id, 
+            chunk_index, 
+            content, 
+            token_count, 
+            embedding
+          )
+          VALUES ($1, 0, $2, 5, $3::vector)
+          `,
+          [document.id, `Content from ${document.status} document.`, embedding],
+        );
+      }
+
+      embeddingsMock.generateEmbeddings.mockResolvedValue([
+        Array(1536).fill(0.1),
+      ]);
+
+      const results = await documentRetrievalService.searchDocuments(
+        'Find my documents',
+        userId,
+      );
+
+      expect(results).toHaveLength(0);
+    } finally {
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
     }
   });
 });
