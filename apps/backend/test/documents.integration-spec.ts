@@ -344,4 +344,75 @@ describe('DocumentsService integration', () => {
       ]);
     }
   });
+
+  it("should prevent a user from accessing another user's document", async () => {
+    const ownerEmail = `${crypto.randomUUID()}@example.com`;
+    const otherUserEmail = `${crypto.randomUUID()}@example.com`;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [ownerEmail, 'test-password-hash'],
+      );
+
+      const ownerId = userResult.rows[0].id;
+
+      const otherUserResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [otherUserEmail, 'test-password-hash-2'],
+      );
+
+      const otherUserId = otherUserResult.rows[0].id;
+
+      const documentResult = await databaseService.query(
+        `
+        INSERT INTO documents (
+            user_id,
+            filename,
+            storage_key,
+            mime_type,
+            file_size,
+            status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+        `,
+        [
+          ownerId,
+          'ownership-test.txt',
+          'uploads/ownership-test.txt',
+          'text/plain',
+          100,
+          'pending',
+        ],
+      );
+
+      const documentId = documentResult.rows[0].id;
+
+      await expect(
+        documentsService.findById(documentId, otherUserId),
+      ).rejects.toThrow('Document not found');
+
+      const document = await documentsService.findById(documentId, ownerId);
+
+      expect(document.id).toBe(documentId);
+
+      await expect(
+        documentsService.processDocument(documentId, otherUserId),
+      ).rejects.toThrow('Document not found');
+    } finally {
+      await databaseService.query(
+        'DELETE FROM users WHERE email = $1 OR email = $2',
+        [ownerEmail, otherUserEmail],
+      );
+    }
+  });
 });
