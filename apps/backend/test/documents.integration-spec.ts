@@ -1,6 +1,10 @@
 import { ConfigService } from '@nestjs/config';
 import { vi } from 'vitest';
 
+import { access, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { DatabaseService } from '../src/database/database.service.js';
 import { DocumentsService } from '../src/documents/documents.service.js';
 import { DocumentProcessingService } from '../src/documents/document-processing.service.js';
@@ -616,6 +620,98 @@ describe('DocumentsService integration', () => {
 
       expect(results).toHaveLength(0);
     } finally {
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
+    }
+  });
+
+  it('should create a document belonging to the supplied user', async () => {
+    const email = `documents-create-${crypto.randomUUID()}@example.com`;
+
+    const file = {
+      originalname: 'create-test.txt',
+      filename: `${crypto.randomUUID()}.txt`,
+      path: 'uploads/create-test.txt',
+      mimetype: 'text/plain',
+      size: 100,
+    } as Express.Multer.File;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      const document = await documentsService.create(userId, file);
+
+      expect(document).toMatchObject({
+        user_id: userId,
+        filename: 'create-test.txt',
+        mime_type: 'text/plain',
+        file_size: '100',
+        status: 'pending',
+      });
+
+      const databaseResult = await databaseService.query(
+        `
+        SELECT user_id, filename, storage_key
+        FROM documents
+        WHERE id = $1
+        `,
+        [document.id],
+      );
+
+      expect(databaseResult.rows[0]).toEqual({
+        user_id: userId,
+        filename: 'create-test.txt',
+        storage_key: `uploads/${file.filename}`,
+      });
+    } finally {
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
+    }
+  });
+
+  it('should delete the uploaded file when document creation fails', async () => {
+    const email = `documents-create-failure-${crypto.randomUUID()}@example.com`;
+    const filePath = join(tmpdir(), `${crypto.randomUUID()}.txt`);
+
+    const file = {
+      originalname: `${'a'.repeat(256)}.txt`,
+      filename: `${crypto.randomUUID()}.txt`,
+      path: filePath,
+      mimetype: 'text/plain',
+      size: 100,
+    } as Express.Multer.File;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      await writeFile(filePath, 'test content');
+
+      await expect(documentsService.create(userId, file)).rejects.toThrow();
+
+      await expect(access(filePath)).rejects.toThrow();
+    } finally {
+      await unlink(filePath).catch(() => undefined);
+
       await databaseService.query('DELETE FROM users WHERE email = $1', [
         email,
       ]);

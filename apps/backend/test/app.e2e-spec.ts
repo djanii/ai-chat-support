@@ -574,5 +574,34 @@ describe('AppController (e2e)', () => {
         );
       }
     });
+
+    it('should ignore a client-supplied userId when uploading a document', async () => {
+      const jwtService = app.get(JwtService, { strict: false });
+
+      const token = await jwtService.signAsync({
+        sub: testUser.id,
+        email: testUser.email,
+      });
+
+      documentsServiceMock.create.mockClear();
+
+      await request(app.getHttpServer())
+        .post('/documents')
+        .set('Origin', 'http://localhost:3000')
+        .set('Cookie', `access_token=${token}`)
+        .field('userId', 'another-user-id')
+        .attach('file', Buffer.from('Valid document content.'), {
+          filename: 'ownership-test.txt',
+          contentType: 'text/plain',
+        })
+        .expect(201);
+
+      expect(documentsServiceMock.create).toHaveBeenCalledWith(
+        testUser.id,
+        expect.objectContaining({
+          originalname: 'ownership-test.txt',
+        }),
+      );
+    });
   });
 });
