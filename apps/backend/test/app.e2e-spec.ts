@@ -1,9 +1,14 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
+
 import { JwtService } from '@nestjs/jwt';
 import { mkdir, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  INestApplication,
+  ValidationPipe,
+  NotFoundException,
+} from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
@@ -12,6 +17,7 @@ import { AppModule } from './../src/app.module.js';
 import { DatabaseService } from '../src/database/database.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
 import { DocumentsService } from '../src/documents/documents.service.js';
+import { DocumentProcessingService } from '../src/documents/document-processing.service.js';
 
 import { originValidationMiddleware } from '../src/common/middleware/origin-validation.middleware.js';
 
@@ -302,6 +308,146 @@ describe('AppController (e2e)', () => {
   });
 
   describe('Document uploads', () => {
+    describe('Document access', () => {
+      it('should return only documents belonging to the authenticated user', async () => {
+        const jwtService = app.get(JwtService, { strict: false });
+
+        const token = await jwtService.signAsync({
+          sub: testUser.id,
+          email: testUser.email,
+        });
+
+        documentsServiceMock.findAllByUser.mockResolvedValue([
+          {
+            id: 'document-123',
+            filename: 'test.txt',
+          },
+        ]);
+
+        const response = await request(app.getHttpServer())
+          .get('/documents')
+          .set('Cookie', `access_token=${token}`)
+          .expect(200);
+
+        expect(response.body).toEqual([
+          {
+            id: 'document-123',
+            filename: 'test.txt',
+          },
+        ]);
+
+        expect(documentsServiceMock.findAllByUser).toHaveBeenCalledWith(
+          testUser.id,
+        );
+      });
+
+      it('should retrieve a document using the authenticated user ID', async () => {
+        const jwtService = app.get(JwtService, { strict: false });
+
+        const token = await jwtService.signAsync({
+          sub: testUser.id,
+          email: testUser.email,
+        });
+
+        documentsServiceMock.findById.mockResolvedValue({
+          id: '123e4567-e89b-42d3-a456-426614174000',
+          filename: 'test.txt',
+          storage_key: 'uploads/test.txt',
+          mime_type: 'text/plain',
+          status: 'completed',
+        });
+
+        vi.spyOn(
+          app.get(DocumentProcessingService),
+          'extractText',
+        ).mockResolvedValue('This is the extracted document text.');
+
+        const response = await request(app.getHttpServer())
+          .get('/documents/123e4567-e89b-42d3-a456-426614174000/extract')
+          .set('Cookie', `access_token=${token}`)
+          .expect(200);
+
+        expect(response.body).toEqual({
+          documentId: '123e4567-e89b-42d3-a456-426614174000',
+          filename: 'test.txt',
+          text: 'This is the extracted document text.',
+        });
+
+        expect(documentsServiceMock.findById).toHaveBeenCalledWith(
+          '123e4567-e89b-42d3-a456-426614174000',
+          testUser.id,
+        );
+
+        expect(
+          app.get(DocumentProcessingService).extractText,
+        ).toHaveBeenCalledWith('uploads/test.txt', 'text/plain');
+      });
+
+      it('should not extract a document that belongs to another user', async () => {
+        const jwtService = app.get(JwtService, { strict: false });
+
+        const token = await jwtService.signAsync({
+          sub: testUser.id,
+          email: testUser.email,
+        });
+
+        const extractTextSpy = vi.spyOn(
+          app.get(DocumentProcessingService),
+          'extractText',
+        );
+
+        documentsServiceMock.findById.mockRejectedValue(
+          new NotFoundException('Document not found'),
+        );
+
+        await request(app.getHttpServer())
+          .get('/documents/123e4567-e89b-42d3-a456-426614174000/extract')
+          .set('Cookie', `access_token=${token}`)
+          .expect(404);
+
+        expect(documentsServiceMock.findById).toHaveBeenCalledWith(
+          '123e4567-e89b-42d3-a456-426614174000',
+          testUser.id,
+        );
+
+        expect(extractTextSpy).not.toHaveBeenCalled();
+      });
+
+      it('should process a document using the authenticated user ID', async () => {
+        const jwtService = app.get(JwtService, { strict: false });
+
+        const token = await jwtService.signAsync({
+          sub: testUser.id,
+          email: testUser.email,
+        });
+
+        const documentId = '123e4567-e89b-42d3-a456-426614174000';
+
+        documentsServiceMock.processDocument.mockResolvedValue({
+          documentId,
+          status: 'completed',
+          chunksCreated: 3,
+        });
+
+        const response = await request(app.getHttpServer())
+          .post(`/documents/${documentId}/process`)
+          .set('Cookie', `access_token=${token}`)
+          .set('Origin', 'http://localhost:3000')
+          .expect(201);
+
+        expect(response.body).toEqual({
+          documentId,
+          status: 'completed',
+          chunksCreated: 3,
+        });
+
+        expect(documentsServiceMock.processDocument).toHaveBeenCalledWith(
+          documentId,
+          testUser.id,
+        );
+      });
+    });
+
     it('should reject an invalid PDF, delete the uploaded file, and not save metadata', async () => {
       const uploadDirectory = join(process.cwd(), 'uploads');
 
