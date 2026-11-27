@@ -717,4 +717,372 @@ describe('DocumentsService integration', () => {
       ]);
     }
   });
+
+  it('should reject processing a document that is already processing', async () => {
+    const email = `documents-processing-${crypto.randomUUID()}@example.com`;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      const documentResult = await databaseService.query(
+        `
+        INSERT INTO documents (
+          user_id,
+          filename,
+          storage_key,
+          mime_type,
+          file_size,
+          status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+        `,
+        [
+          userId,
+          'processing-test.txt',
+          'uploads/processing-test.txt',
+          'text/plain',
+          100,
+          'processing',
+        ],
+      );
+
+      const documentId = documentResult.rows[0].id;
+
+      documentProcessingMock.extractText.mockClear();
+
+      await expect(
+        documentsService.processDocument(documentId, userId),
+      ).rejects.toThrow(
+        `Document cannot be processed because its current status is 'processing'`,
+      );
+
+      expect(documentProcessingMock.extractText).not.toHaveBeenCalled();
+    } finally {
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
+    }
+  });
+
+  it('should recover a document stuck in processing for more than 15 minutes', async () => {
+    const email = `documents-stale-processing-${crypto.randomUUID()}@example.com`;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      const documentResult = await databaseService.query(
+        `
+        INSERT INTO documents (
+          user_id,
+          filename,
+          storage_key,
+          mime_type,
+          file_size,
+          status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+        `,
+        [
+          userId,
+          'stale-processing-test.txt',
+          'uploads/stale-processing-test.txt',
+          'text/plain',
+          100,
+          'processing',
+        ],
+      );
+
+      const documentId = documentResult.rows[0].id;
+
+      await databaseService.query(
+        `
+        UPDATE documents
+        SET updated_at = NOW() - INTERVAL '16 minutes'
+        WHERE id = $1
+        `,
+        [documentId],
+      );
+
+      documentProcessingMock.extractText.mockResolvedValueOnce(
+        'Recovered document content.',
+      );
+
+      embeddingsMock.generateEmbeddings.mockResolvedValueOnce([
+        Array(1536).fill(0.1),
+      ]);
+
+      const result = await documentsService.processDocument(documentId, userId);
+
+      expect(result.status).toBe('completed');
+
+      const updatedDocument = await databaseService.query(
+        'SELECT status FROM documents WHERE id = $1',
+        [documentId],
+      );
+
+      expect(updatedDocument.rows[0].status).toBe('completed');
+    } finally {
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
+    }
+  });
+
+  it('should reject processing a document that has been processing for less than 15 minutes', async () => {
+    const email = `documents-recent-processing-${crypto.randomUUID()}@example.com`;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      const documentResult = await databaseService.query(
+        `
+        INSERT INTO documents (
+          user_id, 
+          filename, 
+          storage_key, 
+          mime_type,
+          file_size, 
+          status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+        `,
+        [
+          userId,
+          'recent-processing-test.txt',
+          'uploads/recent-processing-test.txt',
+          'text/plain',
+          100,
+          'processing',
+        ],
+      );
+
+      const documentId = documentResult.rows[0].id;
+
+      await databaseService.query(
+        `
+        UPDATE documents
+        SET updated_at = NOW() - INTERVAL '14 minutes'
+        WHERE id = $1
+        `,
+        [documentId],
+      );
+
+      documentProcessingMock.extractText.mockClear();
+
+      await expect(
+        documentsService.processDocument(documentId, userId),
+      ).rejects.toThrow(
+        `Document cannot be processed because its current status is 'processing'`,
+      );
+
+      expect(documentProcessingMock.extractText).not.toHaveBeenCalled();
+    } finally {
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
+    }
+  });
+
+  it('should allow only one concurrent request to process a document', async () => {
+    const email = `documents-concurrent-${crypto.randomUUID()}@example.com`;
+
+    let signalExtractionStarted!: () => void;
+    let releaseExtraction: (() => void) | undefined;
+    let firstProcessing:
+      | Promise<{
+          documentId: string;
+          status: string;
+          chunksCreated: number;
+        }>
+      | undefined;
+
+    const extractionStarted = new Promise<void>((resolve) => {
+      signalExtractionStarted = resolve;
+    });
+
+    const extractionGate = new Promise<void>((resolve) => {
+      releaseExtraction = resolve;
+    });
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      const documentResult = await databaseService.query(
+        `
+        INSERT INTO documents (
+          user_id,
+          filename,
+          storage_key,
+          mime_type,
+          file_size,
+          status
+        ) 
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+        `,
+        [
+          userId,
+          'concurrent-test.txt',
+          'uploads/concurrent-test.txt',
+          'text/plain',
+          100,
+          'pending',
+        ],
+      );
+
+      const documentId = documentResult.rows[0].id;
+
+      documentProcessingMock.extractText.mockClear();
+      embeddingsMock.generateEmbeddings.mockClear();
+
+      documentProcessingMock.extractText.mockImplementationOnce(async () => {
+        signalExtractionStarted();
+
+        await extractionGate;
+
+        return 'Concurrent processing test content.';
+      });
+
+      // Start the first request and wait until it reaches extraction.
+      firstProcessing = documentsService.processDocument(documentId, userId);
+
+      await extractionStarted;
+
+      // The second request must fail because the first has claimed the document.
+      await expect(
+        documentsService.processDocument(documentId, userId),
+      ).rejects.toThrow(
+        `Document cannot be processed because its current status is 'processing'`,
+      );
+
+      // Allow the first request to finish.
+      releaseExtraction?.();
+
+      const result = await firstProcessing;
+
+      expect(result.status).toBe('completed');
+      expect(documentProcessingMock.extractText).toHaveBeenCalledTimes(1);
+    } finally {
+      // Prevent the first request from remaining blocked if an assertion fails.
+      releaseExtraction?.();
+
+      if (firstProcessing) {
+        await firstProcessing.catch(() => undefined);
+      }
+
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
+    }
+  });
+
+  it('should allow retrying a document that previously failed', async () => {
+    const email = `documents-retry-${crypto.randomUUID()}@example.com`;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      const documentResult = await databaseService.query(
+        `
+        INSERT INTO documents (
+          user_id,
+          filename,
+          storage_key,
+          mime_type,
+          file_size,
+          status,
+          error_message
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING id
+        `,
+        [
+          userId,
+          'retry-test.txt',
+          'uploads/retry-test.txt',
+          'text/plain',
+          100,
+          'failed',
+          'Previous processing failure',
+        ],
+      );
+
+      const documentId = documentResult.rows[0].id;
+
+      documentProcessingMock.extractText.mockClear();
+      embeddingsMock.generateEmbeddings.mockClear();
+
+      const result = await documentsService.processDocument(documentId, userId);
+
+      expect(result.status).toBe('completed');
+
+      expect(documentProcessingMock.extractText).toHaveBeenCalledTimes(1);
+
+      const statusResult = await databaseService.query(
+        `
+        SELECT status, error_message
+        FROM documents
+        WHERE id = $1
+        `,
+        [documentId],
+      );
+
+      expect(statusResult.rows[0]).toEqual({
+        status: 'completed',
+        error_message: null,
+      });
+    } finally {
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
+    }
+  });
 });

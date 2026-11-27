@@ -45,23 +45,23 @@ export class DocumentsService {
       // Save document metadata
       const result = await this.databaseService.query(
         `
-                INSERT INTO documents (
-                    user_id,
-                    filename,
-                    storage_key,
-                    mime_type,
-                    file_size
-                )
-                VALUES ($1, $2, $3, $4, $5)
-                RETURNING
-                    id,
-                    user_id,
-                    filename,
-                    mime_type,
-                    file_size,
-                    status,
-                    created_at
-                `,
+        INSERT INTO documents (
+          user_id,
+          filename,
+          storage_key,
+          mime_type,
+          file_size
+        )
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING
+          id,
+          user_id,
+          filename,
+          mime_type,
+          file_size,
+          status,
+          created_at
+        `,
         [
           userId,
           file.originalname,
@@ -83,18 +83,18 @@ export class DocumentsService {
   async findAllByUser(userId: string) {
     const result = await this.databaseService.query(
       `
-            SELECT
-                id,
-                filename,
-                mime_type,
-                file_size,
-                status,
-                created_at,
-                processed_at
-            FROM documents
-            WHERE user_id = $1
-            ORDER BY created_at DESC
-            `,
+      SELECT
+        id,
+        filename,
+        mime_type,
+        file_size,
+        status,
+        created_at,
+        processed_at
+      FROM documents
+      WHERE user_id = $1
+      ORDER BY created_at DESC
+      `,
       [userId],
     );
 
@@ -125,15 +125,21 @@ export class DocumentsService {
       // 1. Atomically claim the document for processing
       const claimResult = await this.databaseService.query(
         `
-    UPDATE documents
-    SET status = 'processing',
-        error_message = NULL,
-        updated_at = NOW()
-    WHERE id = $1
-      AND user_id = $2
-      AND status IN ('pending', 'failed')
-    RETURNING id, storage_key, mime_type
-    `,
+        UPDATE documents
+        SET status = 'processing',
+          error_message = NULL,
+          updated_at = NOW()
+        WHERE id = $1
+          AND user_id = $2
+          AND (
+            status IN ('pending', 'failed')
+            OR (
+              status = 'processing'
+              AND updated_at < NOW() - INTERVAL '15 minutes'
+            )
+          )
+        RETURNING id, storage_key, mime_type
+        `,
         [id, userId],
       );
 
@@ -180,15 +186,15 @@ export class DocumentsService {
 
             await client.query(
               `
-          INSERT INTO document_chunks (
-            document_id,
-            chunk_index,
-            content,
-            token_count,
-            embedding
-          )
-          VALUES ($1, $2, $3, $4, $5::vector)
-          `,
+              INSERT INTO document_chunks (
+                document_id,
+                chunk_index,
+                content,
+                token_count,
+                embedding
+              )
+              VALUES ($1, $2, $3, $4, $5::vector)
+              `,
               [
                 id,
                 chunk.chunkIndex,
@@ -203,14 +209,14 @@ export class DocumentsService {
         // 7. Mark document as successfully processed
         const completionResult = await this.databaseService.query(
           `
-      UPDATE documents
-      SET status = 'completed',
-          error_message = NULL,
-          processed_at = NOW(),
-          updated_at = NOW()
-      WHERE id = $1
-        AND user_id = $2
-      `,
+          UPDATE documents
+          SET status = 'completed',
+            error_message = NULL,
+            processed_at = NOW(),
+            updated_at = NOW()
+          WHERE id = $1
+            AND user_id = $2
+          `,
           [id, userId],
         );
 
@@ -232,13 +238,13 @@ export class DocumentsService {
         try {
           await this.databaseService.query(
             `
-    UPDATE documents
-    SET status = 'failed',
-        error_message = $2,
-        updated_at = NOW()
-    WHERE id = $1
-        AND user_id = $3
-    `,
+            UPDATE documents
+            SET status = 'failed',
+              error_message = $2,
+              updated_at = NOW()
+            WHERE id = $1
+              AND user_id = $3
+            `,
             [id, errorMessage, userId],
           );
         } catch (recordingError) {
