@@ -104,10 +104,10 @@ export class DocumentsService {
   async findById(id: string, userId: string) {
     const result = await this.databaseService.query(
       `
-    SELECT id, filename, storage_key, mime_type, status
-    FROM documents
-    WHERE id = $1 AND user_id = $2
-    `,
+      SELECT id, filename, storage_key, mime_type, status
+      FROM documents
+      WHERE id = $1 AND user_id = $2
+      `,
       [id, userId],
     );
 
@@ -173,7 +173,7 @@ export class DocumentsService {
           throw new Error('Embedding count does not match chunk count');
         }
 
-        // 6. Replace existing chunks and embeddings atomically
+        // 6. Replace chunks and mark the document as completed atomically
         await this.databaseService.withTransaction(async (client) => {
           await client.query(
             'DELETE FROM document_chunks WHERE document_id = $1',
@@ -204,25 +204,24 @@ export class DocumentsService {
               ],
             );
           }
+
+          const completionResult = await client.query(
+            `
+            UPDATE documents
+            SET status = 'completed',
+              error_message = NULL,
+              processed_at = NOW(),
+              updated_at = NOW()
+            WHERE id = $1
+              AND user_id = $2
+            `,
+            [id, userId],
+          );
+
+          if (completionResult.rowCount !== 1) {
+            throw new NotFoundException('Document not found');
+          }
         });
-
-        // 7. Mark document as successfully processed
-        const completionResult = await this.databaseService.query(
-          `
-          UPDATE documents
-          SET status = 'completed',
-            error_message = NULL,
-            processed_at = NOW(),
-            updated_at = NOW()
-          WHERE id = $1
-            AND user_id = $2
-          `,
-          [id, userId],
-        );
-
-        if (completionResult.rowCount !== 1) {
-          throw new NotFoundException('Document not found');
-        }
 
         return {
           documentId: id,

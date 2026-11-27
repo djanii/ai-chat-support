@@ -357,6 +357,151 @@ describe('DocumentsService integration', () => {
     }
   });
 
+  it('should roll back chunk replacement when completing the document fails', async () => {
+    const email = `completion-rollback-${crypto.randomUUID()}@example.com`;
+
+    const triggerId = crypto.randomUUID().replaceAll('-', '');
+    const triggerName = `reject_completion_${triggerId}`;
+    const functionName = `reject_completion_fn_${triggerId}`;
+
+    try {
+      const userResult = await databaseService.query(
+        `
+        INSERT INTO users (email, password_hash)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        [email, 'test-password-hash'],
+      );
+
+      const userId = userResult.rows[0].id;
+
+      const documentResult = await databaseService.query(
+        `
+        INSERT INTO documents (
+          user_id,
+          filename,
+          storage_key,
+          mime_type,
+          file_size,
+          status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+        `,
+        [
+          userId,
+          'completion-rollback-test.txt',
+          'uploads/completion-rollback-test.txt',
+          'text/plain',
+          100,
+          'failed',
+        ],
+      );
+
+      const documentId = documentResult.rows[0].id;
+
+      await databaseService.query(
+        `
+        INSERT INTO document_chunks (
+          document_id,
+          chunk_index,
+          content,
+          token_count,
+          embedding
+        )
+        VALUES ($1, $2, $3, $4, $5::vector)
+        `,
+        [
+          documentId,
+          0,
+          'Original chunk that must survive rollback.',
+          7,
+          `[${Array(1536).fill(0.1).join(',')}]`,
+        ],
+      );
+
+      await databaseService.query(
+        `
+        CREATE FUNCTION ${functionName}()
+        RETURNS TRIGGER AS $$
+        BEGIN
+          IF NEW.id::text = TG_ARGV[0] AND NEW.status = 'completed' THEN
+            RAISE EXCEPTION 'Simulated completion failure';
+          END IF;
+
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+        `,
+      );
+
+      await databaseService.query(
+        `
+        CREATE TRIGGER ${triggerName}
+        BEFORE UPDATE ON documents
+        FOR EACH ROW
+        EXECUTE FUNCTION ${functionName}('${documentId}');
+        `,
+      );
+
+      documentProcessingMock.extractText.mockResolvedValueOnce(
+        'Replacement document content that should not persist.',
+      );
+
+      embeddingsMock.generateEmbeddings.mockResolvedValueOnce([
+        Array(1536).fill(0.2),
+      ]);
+
+      await expect(
+        documentsService.processDocument(documentId, userId),
+      ).rejects.toThrow('Document processing failed');
+
+      const chunksResult = await databaseService.query(
+        `
+        SELECT chunk_index, content
+        FROM document_chunks
+        WHERE document_id = $1
+        `,
+        [documentId],
+      );
+
+      expect(chunksResult.rows).toHaveLength(1);
+
+      expect(chunksResult.rows[0]).toEqual({
+        chunk_index: 0,
+        content: 'Original chunk that must survive rollback.',
+      });
+
+      const statusResult = await databaseService.query(
+        `
+        SELECT status, error_message
+        FROM documents
+        WHERE id = $1
+        `,
+        [documentId],
+      );
+
+      expect(statusResult.rows).toHaveLength(1);
+      expect(statusResult.rows[0].status).toBe('failed');
+      expect(statusResult.rows[0].error_message).toBe(
+        'Simulated completion failure',
+      );
+    } finally {
+      await databaseService
+        .query(`DROP TRIGGER IF EXISTS ${triggerName} ON documents`)
+        .catch(() => undefined);
+
+      await databaseService
+        .query(`DROP FUNCTION IF EXISTS ${functionName}()`)
+        .catch(() => undefined);
+
+      await databaseService.query('DELETE FROM users WHERE email = $1', [
+        email,
+      ]);
+    }
+  });
+
   it("should prevent a user from accessing another user's document", async () => {
     const ownerEmail = `${crypto.randomUUID()}@example.com`;
     const otherUserEmail = `${crypto.randomUUID()}@example.com`;
