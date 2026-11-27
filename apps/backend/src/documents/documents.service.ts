@@ -80,25 +80,51 @@ export class DocumentsService {
     }
   }
 
-  async findAllByUser(userId: string) {
-    const result = await this.databaseService.query(
-      `
-      SELECT
-        id,
-        filename,
-        mime_type,
-        file_size,
-        status,
-        created_at,
-        processed_at
-      FROM documents
-      WHERE user_id = $1
-      ORDER BY created_at DESC
-      `,
-      [userId],
-    );
+  async findAllByUser(userId: string, page: number, limit: number) {
+    const offset = (page - 1) * limit;
 
-    return result.rows;
+    const [documentsResult, countResult] = await Promise.all([
+      this.databaseService.query(
+        `
+        SELECT
+          id,
+          filename,
+          mime_type,
+          file_size,
+          status,
+          created_at,
+          processed_at
+        FROM documents
+        WHERE user_id = $1
+        ORDER BY created_at DESC, id DESC
+        LIMIT $2
+        OFFSET $3
+        `,
+        [userId, limit, offset],
+      ),
+
+      this.databaseService.query(
+        `
+        SELECT COUNT(*)
+        FROM documents
+        WHERE user_id = $1
+        `,
+        [userId],
+      ),
+    ]);
+
+    const total = Number(countResult.rows[0].count);
+    const totalPages = Math.ceil(total / limit);
+
+    return {
+      data: documentsResult.rows,
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages,
+      },
+    };
   }
 
   async findById(id: string, userId: string) {

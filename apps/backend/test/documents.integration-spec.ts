@@ -81,6 +81,115 @@ describe('DocumentsService integration', () => {
     await databaseService?.onModuleDestroy();
   });
 
+  describe('findAllByUser', () => {
+    it('should return the requested page with correct pagination metadata', async () => {
+      const email = `pagination-${crypto.randomUUID()}@example.com`;
+      const otherEmail = `pagination-other-${crypto.randomUUID()}@example.com`;
+
+      try {
+        // Create the primary user.
+        const userResult = await databaseService.query(
+          `
+          INSERT INTO users (email, password_hash)
+          VALUES ($1, $2)
+          RETURNING id
+          `,
+          [email, 'test-password-hash'],
+        );
+
+        const userId = userResult.rows[0].id;
+
+        // Create another user to test user isolation.
+        const otherUserResult = await databaseService.query(
+          `
+          INSERT INTO users (email, password_hash)
+          VALUES ($1, $2)
+          RETURNING id
+          `,
+          [otherEmail, 'test-password-hash'],
+        );
+
+        const otherUserId = otherUserResult.rows[0].id;
+
+        // Insert 25 documents belonging to the primary user.
+        await databaseService.query(
+          `
+          INSERT INTO documents (
+            user_id,
+            filename,
+            storage_key,
+            mime_type,
+            file_size,
+            status,
+            created_at
+          )
+          SELECT
+            $1,
+            'pagination-' || n || '.txt',
+            'uploads/pagination-' || n || '.txt',
+            'text/plain',
+            100,
+            'completed',
+            NOW() - (n * INTERVAL '1 second')
+          FROM generate_series(1, 25) AS n
+          `,
+          [userId],
+        );
+
+        // Insert one document belonging to the other user.
+        await databaseService.query(
+          `
+          INSERT INTO documents (
+            user_id,
+            filename,
+            storage_key,
+            mime_type,
+            file_size,
+            status
+          )
+          VALUES ($1, $2, $3, $4, $5, $6)
+          `,
+          [
+            otherUserId,
+            'other-user.txt',
+            'uploads/other-user.txt',
+            'text/plain',
+            100,
+            'completed',
+          ],
+        );
+
+        const result = await documentsService.findAllByUser(userId, 2, 10);
+
+        expect(result.data).toHaveLength(10);
+
+        expect(result.meta).toEqual({
+          total: 25,
+          page: 2,
+          limit: 10,
+          totalPages: 3,
+        });
+
+        expect(result.data[0].filename).toBe('pagination-11.txt');
+        expect(result.data[9].filename).toBe('pagination-20.txt');
+
+        expect(
+          result.data.every((document) =>
+            document.filename.startsWith('pagination-'),
+          ),
+        ).toBe(true);
+      } finally {
+        await databaseService.query('DELETE FROM users WHERE email = $1', [
+          email,
+        ]);
+
+        await databaseService.query('DELETE FROM users WHERE email = $1', [
+          otherEmail,
+        ]);
+      }
+    });
+  });
+
   it('should process a document and persist its chunks and embeddings', async () => {
     const email = `documents-${crypto.randomUUID()}@example.com`;
 
