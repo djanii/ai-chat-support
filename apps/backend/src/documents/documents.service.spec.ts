@@ -119,7 +119,7 @@ describe('DocumentsService', () => {
 
       await callback({ query: transactionQuery });
 
-      expect(transactionQuery).toHaveBeenCalledTimes(3);
+      expect(transactionQuery).toHaveBeenCalledTimes(4);
 
       expect(transactionQuery).toHaveBeenNthCalledWith(
         2,
@@ -131,6 +131,12 @@ describe('DocumentsService', () => {
         3,
         expect.stringContaining('$5::vector'),
         [document.id, 1, 'Second chunk', 120, '[0.23,0.56,0.89]'],
+      );
+
+      expect(transactionQuery).toHaveBeenNthCalledWith(
+        4,
+        expect.stringContaining("SET status = 'completed'"),
+        [document.id, userId],
       );
     });
 
@@ -151,12 +157,6 @@ describe('DocumentsService', () => {
     ]);
 
     expect(databaseService.withTransaction).toHaveBeenCalledOnce();
-
-    expect(databaseService.query).toHaveBeenNthCalledWith(
-      2,
-      expect.stringContaining("SET status = 'completed'"),
-      [document.id, userId],
-    );
 
     expect(result).toEqual({
       documentId: document.id,
@@ -336,7 +336,7 @@ describe('DocumentsService', () => {
 
       await callback({ query: transactionQuery });
 
-      expect(transactionQuery).toHaveBeenCalledTimes(3);
+      expect(transactionQuery).toHaveBeenCalledTimes(4);
 
       expect(transactionQuery).toHaveBeenNthCalledWith(
         1,
@@ -354,6 +354,12 @@ describe('DocumentsService', () => {
         3,
         expect.stringContaining('$5::vector'),
         [document.id, 1, 'New chunk 2', 120, '[0.23,0.56,0.89]'],
+      );
+
+      expect(transactionQuery).toHaveBeenNthCalledWith(
+        4,
+        expect.stringContaining("SET status = 'completed'"),
+        [document.id, userId],
       );
     });
 
@@ -728,23 +734,41 @@ describe('DocumentsService', () => {
 
   describe('findAllByUser', () => {
     it('should only return documents belonging to the requested user', async () => {
-      databaseService.query.mockResolvedValueOnce({
-        rows: [
-          {
-            id: 'document-123',
-            filename: 'test.pdf',
-            status: 'completed',
-          },
-        ],
-        rowCount: 1,
+      databaseService.query
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'document-123',
+              filename: 'test.pdf',
+              status: 'completed',
+            },
+          ],
+          rowCount: 1,
+        })
+        .mockResolvedValueOnce({
+          rows: [{ count: '1' }],
+          rowCount: 1,
+        });
+
+      const result = await service.findAllByUser(userId, 1, 10);
+
+      expect(result.data).toHaveLength(1);
+      expect(result.meta).toEqual({
+        total: 1,
+        page: 1,
+        limit: 10,
+        totalPages: 1,
       });
 
-      const result = await service.findAllByUser(userId);
-
-      expect(result).toHaveLength(1);
-
-      expect(databaseService.query).toHaveBeenCalledWith(
+      expect(databaseService.query).toHaveBeenNthCalledWith(
+        1,
         expect.stringContaining('WHERE user_id = $1'),
+        [userId, 10, 0],
+      );
+
+      expect(databaseService.query).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('SELECT COUNT(*)'),
         [userId],
       );
     });

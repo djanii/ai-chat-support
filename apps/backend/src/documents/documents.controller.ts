@@ -6,6 +6,7 @@ import {
   ParseUUIDPipe,
   Post,
   Req,
+  Query,
   UploadedFile,
   UseInterceptors,
   UseGuards,
@@ -30,6 +31,8 @@ import { SearchDocumentsDto } from '../auth/dto/search-documents.dto.js';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import type { AuthenticatedRequest } from '../auth/interfaces/authenticated-request.interface.js';
+
+import { PaginationDto } from './dto/pagination.dto.js';
 
 const uploadDirectory = join(process.cwd(), 'uploads');
 
@@ -131,8 +134,15 @@ export class DocumentsController {
   }
 
   @Get()
-  async getDocuments(@Req() request: AuthenticatedRequest) {
-    return this.documentsService.findAllByUser(request.user.id);
+  async getDocuments(
+    @Req() request: AuthenticatedRequest,
+    @Query() paginationDto: PaginationDto,
+  ) {
+    return this.documentsService.findAllByUser(
+      request.user.id,
+      paginationDto.page,
+      paginationDto.limit,
+    );
   }
 
   @Get(':id/extract')

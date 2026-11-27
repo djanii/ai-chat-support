@@ -328,27 +328,45 @@ describe('AppController (e2e)', () => {
           email: testUser.email,
         });
 
-        documentsServiceMock.findAllByUser.mockResolvedValue([
-          {
-            id: 'document-123',
-            filename: 'test.txt',
+        documentsServiceMock.findAllByUser.mockResolvedValue({
+          data: [
+            {
+              id: 'document-123',
+              filename: 'test.txt',
+            },
+          ],
+          meta: {
+            total: 1,
+            page: 1,
+            limit: 10,
+            totalPages: 1,
           },
-        ]);
+        });
 
         const response = await request(app.getHttpServer())
           .get('/documents')
           .set('Cookie', `access_token=${token}`)
           .expect(200);
 
-        expect(response.body).toEqual([
-          {
-            id: 'document-123',
-            filename: 'test.txt',
+        expect(response.body).toEqual({
+          data: [
+            {
+              id: 'document-123',
+              filename: 'test.txt',
+            },
+          ],
+          meta: {
+            total: 1,
+            page: 1,
+            limit: 10,
+            totalPages: 1,
           },
-        ]);
+        });
 
         expect(documentsServiceMock.findAllByUser).toHaveBeenCalledWith(
           testUser.id,
+          1,
+          10,
         );
       });
 
@@ -487,6 +505,25 @@ describe('AppController (e2e)', () => {
           testUser.id,
           5,
         );
+      });
+
+      it.each([
+        'page=0',
+        'page=-1',
+        'page=abc',
+        'limit=0',
+        'limit=101',
+        'limit=abc',
+      ])('should reject invalid pagination query: %s', async (query) => {
+        const token = app.get(JwtService).sign({
+          sub: testUser.id,
+          email: testUser.email,
+        });
+
+        await request(app.getHttpServer())
+          .get(`/documents?${query}`)
+          .set('Cookie', `access_token=${token}`)
+          .expect(400);
       });
     });
 
