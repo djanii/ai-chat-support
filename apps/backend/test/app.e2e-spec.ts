@@ -20,6 +20,7 @@ import { DocumentsService } from '../src/documents/documents.service.js';
 import { DocumentProcessingService } from '../src/documents/document-processing.service.js';
 
 import { originValidationMiddleware } from '../src/common/middleware/origin-validation.middleware.js';
+import { DocumentRetrievalService } from '../src/documents/document-retrieval.service.js';
 
 const testUser = {
   id: 'user-123',
@@ -305,6 +306,16 @@ describe('AppController (e2e)', () => {
 
       expect(authServiceMock.login).not.toHaveBeenCalled();
     });
+
+    it('should reject document searches without authentication', () => {
+      return request(app.getHttpServer())
+        .post('/documents/search')
+        .set('Origin', 'http://localhost:3000')
+        .send({
+          question: 'What does the document say?',
+        })
+        .expect(401);
+    });
   });
 
   describe('Document uploads', () => {
@@ -444,6 +455,37 @@ describe('AppController (e2e)', () => {
         expect(documentsServiceMock.processDocument).toHaveBeenCalledWith(
           documentId,
           testUser.id,
+        );
+      });
+
+      it('should search documents using the authenticated user ID', async () => {
+        const jwtService = app.get(JwtService, { strict: false });
+
+        const token = await jwtService.signAsync({
+          sub: testUser.id,
+          email: testUser.email,
+        });
+
+        const searchDocumentsService = app.get(DocumentRetrievalService);
+
+        const searchSpy = vi
+          .spyOn(searchDocumentsService, 'searchDocuments')
+          .mockResolvedValue([]);
+
+        await request(app.getHttpServer())
+          .post('/documents/search')
+          .set('Cookie', `access_token=${token}`)
+          .set('Origin', 'http://localhost:3000')
+          .send({
+            question: 'What does the document say?',
+            limit: 5,
+          })
+          .expect(201);
+
+        expect(searchSpy).toHaveBeenCalledWith(
+          'What does the document say?',
+          testUser.id,
+          5,
         );
       });
     });
