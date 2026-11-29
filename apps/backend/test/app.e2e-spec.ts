@@ -8,6 +8,7 @@ import {
   INestApplication,
   ValidationPipe,
   NotFoundException,
+  ConflictException,
 } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -53,6 +54,7 @@ const documentsServiceMock = {
   findAllByUser: vi.fn(),
   findById: vi.fn(),
   processDocument: vi.fn(),
+  deleteDocument: vi.fn(),
 };
 
 describe('AppController (e2e)', () => {
@@ -524,6 +526,104 @@ describe('AppController (e2e)', () => {
           .get(`/documents?${query}`)
           .set('Cookie', `access_token=${token}`)
           .expect(400);
+      });
+
+      it('should delete a document using the authenticated user ID', async () => {
+        const jwtService = app.get(JwtService, { strict: false });
+
+        const token = await jwtService.signAsync({
+          sub: testUser.id,
+          email: testUser.email,
+        });
+
+        const documentId = '123e4567-e89b-42d3-a456-426614174000';
+
+        documentsServiceMock.deleteDocument.mockResolvedValue(undefined);
+
+        await request(app.getHttpServer())
+          .delete(`/documents/${documentId}`)
+          .set('Cookie', `access_token=${token}`)
+          .set('Origin', 'http://localhost:3000')
+          .expect(204);
+
+        expect(documentsServiceMock.deleteDocument).toHaveBeenCalledWith(
+          documentId,
+          testUser.id,
+        );
+      });
+
+      it('should return 404 when deleting a document that does not exist', async () => {
+        const jwtService = app.get(JwtService, { strict: false });
+
+        const token = await jwtService.signAsync({
+          sub: testUser.id,
+          email: testUser.email,
+        });
+
+        const documentId = '123e4567-e89b-42d3-a456-426614174000';
+
+        documentsServiceMock.deleteDocument.mockRejectedValue(
+          new NotFoundException('Document not found'),
+        );
+
+        await request(app.getHttpServer())
+          .delete(`/documents/${documentId}`)
+          .set('Cookie', `access_token=${token}`)
+          .set('Origin', 'http://localhost:3000')
+          .expect(404);
+      });
+
+      it('should return 409 when deleting a document that is processing', async () => {
+        const jwtService = app.get(JwtService, { strict: false });
+
+        const token = await jwtService.signAsync({
+          sub: testUser.id,
+          email: testUser.email,
+        });
+
+        const documentId = '123e4567-e89b-42d3-a456-426614174000';
+
+        documentsServiceMock.deleteDocument.mockRejectedValue(
+          new ConflictException(
+            'Cannot delete a document while it is processing',
+          ),
+        );
+
+        await request(app.getHttpServer())
+          .delete(`/documents/${documentId}`)
+          .set('Cookie', `access_token=${token}`)
+          .set('Origin', 'http://localhost:3000')
+          .expect(409);
+      });
+
+      it('should reject an invalid document ID when deleting a document', async () => {
+        documentsServiceMock.deleteDocument.mockClear();
+
+        const jwtService = app.get(JwtService, { strict: false });
+
+        const token = await jwtService.signAsync({
+          sub: testUser.id,
+          email: testUser.email,
+        });
+
+        await request(app.getHttpServer())
+          .delete('/documents/not-a-valid-uuid')
+          .set('Cookie', `access_token=${token}`)
+          .set('Origin', 'http://localhost:3000')
+          .expect(400);
+
+        expect(documentsServiceMock.deleteDocument).not.toHaveBeenCalled();
+      });
+
+      it('should reject document deletion without authentication', async () => {
+        documentsServiceMock.deleteDocument.mockClear();
+
+        await request(app.getHttpServer())
+          .delete('/documents/123e4567-e89b-42d3-a456-426614174000')
+          .set('Origin', 'http://localhost:3000')
+          .expect(401);
+
+        expect(documentsServiceMock.deleteDocument).not.toHaveBeenCalled();
       });
     });
 
