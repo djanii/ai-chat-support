@@ -7,16 +7,17 @@ export class AppController {
 
   @Get('health/db')
   async checkDatabase() {
-    const result = await this.databaseService.query(`
+    const result = await this.databaseService.query(
+      `
       SELECT
         NOW() AS server_time,
         current_database() AS database,
         current_user AS database_user
-      `);
+      `,
+    );
 
     return {
       status: 'ok',
-      database: result.rows[0],
     };
   }
 }

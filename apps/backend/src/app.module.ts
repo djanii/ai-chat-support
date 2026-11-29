@@ -15,7 +15,6 @@ import { EmbeddingsModule } from './embeddings/embeddings.module.js';
 import { AuthModule } from './auth/auth.module.js';
 
 import { ChatModule } from './chat/chat.module.js';
-import { Chat } from 'openai/resources/index.mjs';
 
 @Module({
   imports: [
