@@ -4,3 +4,6 @@ packages:
 allowBuilds:
   argon2: true
   esbuild: true
+overrides:
+  undici: ^6.29.1
+  tmp: ^0.2.6
