@@ -1,3 +1,12 @@
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+
+  return {
+    ...actual,
+    unlink: vi.fn(actual.unlink),
+  };
+});
+
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 
 import {
@@ -9,6 +18,10 @@ import {
 
 import OpenAI from 'openai';
 
+import { mkdir, writeFile, access, unlink, readdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
 import { DocumentsService } from './documents.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
@@ -19,6 +32,23 @@ import { DocumentProcessingLimiter } from './document-processing-limiter.service
 describe('DocumentsService', () => {
   let service: DocumentsService;
   const userId = 'e472b095-f41b-449c-86c9-74583eeb4e37';
+
+  const uploadsDirectory = resolve(process.cwd(), 'uploads');
+
+  async function createTestFile() {
+    await mkdir(uploadsDirectory, { recursive: true });
+
+    const filename = `${randomUUID()}.txt`;
+    const filePath = resolve(uploadsDirectory, filename);
+
+    await writeFile(filePath, 'Test document content');
+
+    return {
+      filename,
+      filePath,
+      storageKey: `uploads/${filename}`,
+    };
+  }
 
   let databaseService: {
     query: ReturnType<typeof vi.fn>;
@@ -729,6 +759,210 @@ describe('DocumentsService', () => {
         expect.stringContaining('WHERE id = $1 AND user_id = $2'),
         ['document-123', userId],
       );
+    });
+  });
+
+  describe('deleteDocument', () => {
+    it('should delete a document and its physical file', async () => {
+      const testFile = await createTestFile();
+
+      const client = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                storage_key: testFile.storageKey,
+                status: 'completed',
+              },
+            ],
+            rowCount: 1,
+          })
+          .mockResolvedValueOnce({
+            rows: [],
+            rowCount: 1,
+          }),
+      };
+
+      databaseService.withTransaction.mockImplementation(async (callback) =>
+        callback(client),
+      );
+
+      await service.deleteDocument('document-123', userId);
+
+      await expect(access(testFile.filePath)).rejects.toThrow();
+
+      expect(client.query).toHaveBeenCalledTimes(2);
+
+      expect(client.query).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('FOR UPDATE'),
+        ['document-123', userId],
+      );
+
+      expect(client.query).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('DELETE FROM documents'),
+        ['document-123', userId],
+      );
+    });
+
+    it('should throw NotFoundException when the document does not belong to the user', async () => {
+      const client = {
+        query: vi.fn().mockResolvedValueOnce({
+          rows: [],
+          rowCount: 0,
+        }),
+      };
+
+      databaseService.withTransaction.mockImplementation(async (callback) =>
+        callback(client),
+      );
+
+      await expect(
+        service.deleteDocument('document-123', userId),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(client.query).toHaveBeenCalledWith(
+        expect.stringContaining('WHERE id = $1 AND user_id = $2'),
+        ['document-123', userId],
+      );
+    });
+
+    it('should throw ConflictException when the document is processing', async () => {
+      const client = {
+        query: vi.fn().mockResolvedValueOnce({
+          rows: [
+            {
+              storage_key: 'uploads/test-document.txt',
+              status: 'processing',
+            },
+          ],
+          rowCount: 1,
+        }),
+      };
+
+      databaseService.withTransaction.mockImplementation(async (callback) =>
+        callback(client),
+      );
+
+      await expect(
+        service.deleteDocument('document-123', userId),
+      ).rejects.toBeInstanceOf(ConflictException);
+
+      expect(client.query).toHaveBeenCalledTimes(1);
+    });
+
+    it('should restore the original file when the database transaction fails', async () => {
+      const testFile = await createTestFile();
+
+      const client = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                storage_key: testFile.storageKey,
+                status: 'completed',
+              },
+            ],
+            rowCount: 1,
+          })
+          .mockRejectedValueOnce(new Error('Database deletion failed')),
+      };
+
+      databaseService.withTransaction.mockImplementation(async (callback) =>
+        callback(client),
+      );
+
+      await expect(
+        service.deleteDocument('document-123', userId),
+      ).rejects.toThrow('Database deletion failed');
+
+      // The original file should have been restored.
+      await expect(access(testFile.filePath)).resolves.toBeUndefined();
+    });
+
+    it('should delete the database record when the physical file is missing', async () => {
+      const client = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                storage_key: 'uploads/nonexistent-document.txt',
+                status: 'completed',
+              },
+            ],
+            rowCount: 1,
+          })
+          .mockResolvedValueOnce({
+            rows: [],
+            rowCount: 1,
+          }),
+      };
+
+      databaseService.withTransaction.mockImplementation(async (callback) =>
+        callback(client),
+      );
+
+      await expect(
+        service.deleteDocument('document-123', userId),
+      ).resolves.toBeUndefined();
+
+      expect(client.query).toHaveBeenCalledTimes(2);
+    });
+
+    it('should log an error when permanent file cleanup fails', async () => {
+      const testFile = await createTestFile();
+
+      const client = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                storage_key: testFile.storageKey,
+                status: 'completed',
+              },
+            ],
+            rowCount: 1,
+          })
+          .mockResolvedValueOnce({
+            rows: [],
+            rowCount: 1,
+          }),
+      };
+
+      databaseService.withTransaction.mockImplementation(async (callback) =>
+        callback(client),
+      );
+
+      const loggerErrorSpy = vi
+        .spyOn(service['logger'], 'error')
+        .mockImplementation(() => {});
+
+      vi.mocked(unlink).mockRejectedValueOnce(new Error('File cleanup failed'));
+
+      await expect(
+        service.deleteDocument('document-123', userId),
+      ).resolves.toBeUndefined();
+
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Failed to permanently remove deleted document file',
+        ),
+        expect.any(Error),
+      );
+
+      const files = await readdir(uploadsDirectory);
+      const temporaryFile = files.find((file) => file.startsWith('.deleting-'));
+
+      if (temporaryFile) {
+        await unlink(resolve(uploadsDirectory, temporaryFile));
+      }
+
+      loggerErrorSpy.mockRestore();
     });
   });
 

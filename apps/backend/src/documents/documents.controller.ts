@@ -13,6 +13,8 @@ import {
   Logger,
   Body,
   HttpException,
+  HttpCode,
+  Delete,
 } from '@nestjs/common';
 
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -162,6 +164,15 @@ export class DocumentsController {
       filename: document.filename,
       text,
     };
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  async deleteDocument(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<void> {
+    await this.documentsService.deleteDocument(id, request.user.id);
   }
 
   @Post('search')

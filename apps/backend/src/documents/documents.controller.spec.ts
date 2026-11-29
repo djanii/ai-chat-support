@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ConflictException, NotFoundException } from '@nestjs/common';
+
 import { DocumentsController } from './documents.controller.js';
 import { DocumentsService } from './documents.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
@@ -24,6 +26,7 @@ describe('DocumentsController', () => {
       processDocument: vi.fn(),
       findAllByUser: vi.fn(),
       findAllById: vi.fn(),
+      deleteDocument: vi.fn(),
     };
 
     documentProcessingService = {
@@ -121,5 +124,56 @@ describe('DocumentsController', () => {
       userId,
       5,
     );
+  });
+
+  it('should delete a document using the authenticated user ID', async () => {
+    const documentId = 'e1e4f1f0-9f12-4a6b-9f3a-3b6c7a8d9e10';
+
+    const request = {
+      user: {
+        id: userId,
+      },
+    } as AuthenticatedRequest;
+
+    documentsService.deleteDocument.mockResolvedValue(undefined);
+
+    await controller.deleteDocument(documentId, request);
+
+    expect(documentsService.deleteDocument).toHaveBeenCalledWith(
+      documentId,
+      userId,
+    );
+  });
+
+  it('should propagate NotFoundException when the document does not exist', async () => {
+    const documentId = 'e1e4f1f0-9f12-4a6b-9f3a-3b6c7a8d9e10';
+
+    const request = {
+      user: { id: userId },
+    } as AuthenticatedRequest;
+
+    documentsService.deleteDocument.mockRejectedValue(
+      new NotFoundException('Document not found'),
+    );
+
+    await expect(
+      controller.deleteDocument(documentId, request),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('should propagate ConflictException when the document is processing', async () => {
+    const documentId = 'e1e4f1f0-9f12-4a6b-9f3a-3b6c7a8d9e10';
+
+    const request = {
+      user: { id: userId },
+    } as AuthenticatedRequest;
+
+    documentsService.deleteDocument.mockRejectedValue(
+      new ConflictException('Cannot delete a document while it is processing'),
+    );
+
+    await expect(
+      controller.deleteDocument(documentId, request),
+    ).rejects.toBeInstanceOf(ConflictException);
   });
 });

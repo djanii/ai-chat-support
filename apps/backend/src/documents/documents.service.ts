@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ConflictException,
   BadGatewayException,
+  BadRequestException,
   HttpException,
   InternalServerErrorException,
   ServiceUnavailableException,
@@ -11,7 +12,9 @@ import {
 import 'multer';
 import OpenAI from 'openai';
 
-import { unlink } from 'node:fs/promises';
+import { unlink, rename } from 'node:fs/promises';
+import { resolve, relative, isAbsolute, sep, dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service.js';
 import { DocumentProcessingService } from './document-processing.service.js';
 import { TextChunkingService } from './text-chunking.service.js';
@@ -29,6 +32,23 @@ export class DocumentsService {
     private readonly embeddingsService: EmbeddingsService,
     private readonly documentProcessingLimiter: DocumentProcessingLimiter,
   ) {}
+
+  private resolveUploadPath(storageKey: string): string {
+    const uploadDirectory = resolve(process.cwd(), 'uploads');
+    const absolutePath = resolve(process.cwd(), storageKey);
+    const relativePath = relative(uploadDirectory, absolutePath);
+
+    if (
+      !relativePath ||
+      relativePath === '..' ||
+      relativePath.startsWith(`..${sep}`) ||
+      isAbsolute(relativePath)
+    ) {
+      throw new BadRequestException('Invalid document storage path');
+    }
+
+    return absolutePath;
+  }
 
   async create(userId: string, file: Express.Multer.File) {
     try {
@@ -142,6 +162,97 @@ export class DocumentsService {
     }
 
     return result.rows[0];
+  }
+
+  async deleteDocument(id: string, userId: string): Promise<void> {
+    let originalPath: string | undefined;
+    let temporaryPath: string | undefined;
+    let fileRenamed = false;
+
+    try {
+      await this.databaseService.withTransaction(async (client) => {
+        const result = await client.query(
+          `
+          SELECT storage_key, status
+          FROM documents
+          WHERE id = $1 AND user_id = $2
+          FOR UPDATE
+          `,
+          [id, userId],
+        );
+
+        if (result.rowCount === 0) {
+          throw new NotFoundException('Document not found');
+        }
+
+        const document = result.rows[0];
+
+        if (document.status === 'processing') {
+          throw new ConflictException(
+            'Cannot delete a document while it is processing',
+          );
+        }
+
+        originalPath = this.resolveUploadPath(document.storage_key);
+
+        temporaryPath = resolve(
+          dirname(originalPath),
+          `.deleting-${randomUUID()}`,
+        );
+
+        try {
+          await rename(originalPath, temporaryPath);
+          fileRenamed = true;
+        } catch (error) {
+          // A missing physical file should not prevent database cleanup.
+          if (
+            !(error instanceof Error) ||
+            !('code' in error) ||
+            error.code !== 'ENOENT'
+          ) {
+            throw error;
+          }
+        }
+
+        const deleteResult = await client.query(
+          `
+          DELETE FROM documents
+          WHERE id = $1 AND user_id = $2
+          `,
+          [id, userId],
+        );
+
+        if (deleteResult.rowCount !== 1) {
+          throw new NotFoundException('Document not found');
+        }
+      });
+    } catch (error) {
+      // Restore the original file if the database transaction fails.
+      if (fileRenamed && originalPath && temporaryPath) {
+        try {
+          await rename(temporaryPath, originalPath);
+        } catch (restoreError) {
+          this.logger.error(
+            `Failed to restore document file: ${originalPath}`,
+            restoreError,
+          );
+        }
+      }
+
+      throw error;
+    }
+
+    // The database transaction committed successfully.
+    if (fileRenamed && temporaryPath) {
+      try {
+        await unlink(temporaryPath);
+      } catch (error) {
+        this.logger.error(
+          `Failed to permanently remove deleted document file: ${temporaryPath}`,
+          error,
+        );
+      }
+    }
   }
 
   async processDocument(id: string, userId: string) {
