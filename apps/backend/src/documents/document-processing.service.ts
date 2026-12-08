@@ -70,14 +70,16 @@ export class DocumentProcessingService {
     // 3. Extract text
     if (mimeType === 'application/pdf') {
       const parser = new PDFParse({ data: buffer });
-      const info = await parser.getInfo();
-      console.log(info);
-
-      if (info.total > 100) {
-        throw new BadRequestException('PDF cannot contain more than 100 pages');
-      }
 
       try {
+        const info = await parser.getInfo();
+
+        if (info.total > 100) {
+          throw new BadRequestException(
+            'PDF cannot contain more than 100 pages',
+          );
+        }
+
         const result = await parser.getText();
         extractedText = result.text;
       } finally {

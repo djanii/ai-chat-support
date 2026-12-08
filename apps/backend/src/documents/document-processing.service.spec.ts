@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm, mkdir, copyFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PDFParse } from 'pdf-parse';
 
 describe('DocumentProcessingService', () => {
   let service: DocumentProcessingService;
@@ -97,6 +98,91 @@ describe('DocumentProcessingService', () => {
     const result = await service.extractText(filePath, 'application/pdf');
 
     expect(result).toContain('This is a simple PDF file. Fun fun fun.');
+  });
+
+  it('should destroy the PDF parser when getInfo fails', async () => {
+    const fixturePath = fileURLToPath(
+      new URL(
+        '../../test/fixtures/12b5eb16-1c3d-4060-8a3b-ee2ed6041373.pdf',
+        import.meta.url,
+      ),
+    );
+
+    const filePath = join(testDirectory, 'uploads', 'sample.pdf');
+    await copyFile(fixturePath, filePath);
+
+    const getInfoSpy = vi
+      .spyOn(PDFParse.prototype, 'getInfo')
+      .mockRejectedValue(new Error('Failed to read PDF info'));
+
+    const destroySpy = vi
+      .spyOn(PDFParse.prototype, 'destroy')
+      .mockResolvedValue(undefined);
+
+    await expect(
+      service.extractText(filePath, 'application/pdf'),
+    ).rejects.toThrow('Failed to read PDF info');
+
+    expect(getInfoSpy).toHaveBeenCalledOnce();
+    expect(destroySpy).toHaveBeenCalledOnce();
+  });
+
+  it('should destroy the PDF parser when the page limit is exceeded', async () => {
+    const fixturePath = fileURLToPath(
+      new URL(
+        '../../test/fixtures/12b5eb16-1c3d-4060-8a3b-ee2ed6041373.pdf',
+        import.meta.url,
+      ),
+    );
+
+    const filePath = join(testDirectory, 'uploads', 'sample.pdf');
+    await copyFile(fixturePath, filePath);
+
+    vi.spyOn(PDFParse.prototype, 'getInfo').mockResolvedValue({
+      total: 101,
+    } as Awaited<ReturnType<PDFParse['getInfo']>>);
+
+    const getTextSpy = vi.spyOn(PDFParse.prototype, 'getText');
+    const destroySpy = vi
+      .spyOn(PDFParse.prototype, 'destroy')
+      .mockResolvedValue(undefined);
+
+    await expect(
+      service.extractText(filePath, 'application/pdf'),
+    ).rejects.toThrow('PDF cannot contain more than 100 pages');
+
+    expect(getTextSpy).not.toHaveBeenCalled();
+    expect(destroySpy).toHaveBeenCalledOnce();
+  });
+
+  it('should destroy the PDF parser when getText fails', async () => {
+    const fixturePath = fileURLToPath(
+      new URL(
+        '../../test/fixtures/12b5eb16-1c3d-4060-8a3b-ee2ed6041373.pdf',
+        import.meta.url,
+      ),
+    );
+
+    const filePath = join(testDirectory, 'uploads', 'sample.pdf');
+    await copyFile(fixturePath, filePath);
+
+    vi.spyOn(PDFParse.prototype, 'getInfo').mockResolvedValue({
+      total: 1,
+    } as Awaited<ReturnType<PDFParse['getInfo']>>);
+
+    vi.spyOn(PDFParse.prototype, 'getText').mockRejectedValue(
+      new Error('Failed to extract PDF text'),
+    );
+
+    const destroySpy = vi
+      .spyOn(PDFParse.prototype, 'destroy')
+      .mockResolvedValue(undefined);
+
+    await expect(
+      service.extractText(filePath, 'application/pdf'),
+    ).rejects.toThrow('Failed to extract PDF text');
+
+    expect(destroySpy).toHaveBeenCalledOnce();
   });
 
   it('should reject an empty TXT file', async () => {
