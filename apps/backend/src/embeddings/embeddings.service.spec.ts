@@ -62,6 +62,64 @@ describe('EmbeddingsService', () => {
     });
   });
 
+  it('should split texts into batches of 100', async () => {
+    embeddingsCreate.mockImplementation(
+      async ({ input }: { input: string[] }) => ({
+        data: input.map((_, index) => ({
+          index,
+          embedding: [index],
+        })),
+      }),
+    );
+
+    const texts = Array.from({ length: 250 }, (_, index) => `Chunk ${index}`);
+
+    const result = await service.generateEmbeddings(texts);
+
+    expect(embeddingsCreate).toHaveBeenCalledTimes(3);
+
+    expect(embeddingsCreate).toHaveBeenNthCalledWith(1, {
+      model: 'text-embedding-3-small',
+      input: texts.slice(0, 100),
+    });
+
+    expect(embeddingsCreate).toHaveBeenNthCalledWith(2, {
+      model: 'text-embedding-3-small',
+      input: texts.slice(100, 200),
+    });
+
+    expect(embeddingsCreate).toHaveBeenNthCalledWith(3, {
+      model: 'text-embedding-3-small',
+      input: texts.slice(200, 250),
+    });
+
+    expect(result).toHaveLength(250);
+    expect(result[0]).toEqual([0]);
+    expect(result[100]).toEqual([0]);
+    expect(result[200]).toEqual([0]);
+  });
+
+  it('should propagate errors when a later batch fails', async () => {
+    const apiError = new Error('Second batch failed');
+
+    embeddingsCreate
+      .mockResolvedValueOnce({
+        data: Array.from({ length: 100 }, (_, index) => ({
+          index,
+          embedding: [index],
+        })),
+      })
+      .mockRejectedValueOnce(apiError);
+
+    const texts = Array.from({ length: 150 }, (_, index) => `Chunk ${index}`);
+
+    await expect(service.generateEmbeddings(texts)).rejects.toThrow(
+      'Second batch failed',
+    );
+
+    expect(embeddingsCreate).toHaveBeenCalledTimes(2);
+  });
+
   it('should propagate errors when the OpenAI API fails', async () => {
     const apiError = new Error('OpenAI API request failed');
 

@@ -10,6 +10,8 @@ interface TextChunk {
 @Injectable()
 export class TextChunkingService {
   private readonly encoding = getEncoding('cl100k_base');
+  private readonly maxChunks = 750;
+  private readonly maxTokens = 500_000;
 
   chunkText(text: string, chunkSize = 800, overlap = 120): TextChunk[] {
     if (!text.trim()) {
@@ -27,12 +29,25 @@ export class TextChunkingService {
     }
 
     const tokens = this.encoding.encode(text);
+
+    if (tokens.length > this.maxTokens) {
+      throw new BadRequestException(
+        `Document exceeds the maximum of ${this.maxTokens} tokens`,
+      );
+    }
+
     const chunks: TextChunk[] = [];
     const step = chunkSize - overlap;
 
     for (let start = 0; start < tokens.length; start += step) {
       const chunkTokens = tokens.slice(start, start + chunkSize);
       const content = this.encoding.decode(chunkTokens);
+
+      if (chunks.length >= this.maxChunks) {
+        throw new BadRequestException(
+          `Document exceeds the maximum of ${this.maxChunks} chunks`,
+        );
+      }
 
       chunks.push({
         chunkIndex: chunks.length,

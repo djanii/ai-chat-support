@@ -48,4 +48,20 @@ describe('TextChunkingService', () => {
     expect(actualOverlap).toEqual(expectedOverlap);
     expect(secondChunkTokens.slice(0, 2)).toEqual(expectedOverlap);
   });
+
+  it('should reject documents exceeding the maximum chunk count', () => {
+    const text = 'word '.repeat(400_000);
+
+    expect(() => service.chunkText(text, 100, 20)).toThrow(
+      'Document exceeds the maximum of 750 chunks',
+    );
+  });
+
+  it('should reject documents exceeding the maximum token count', () => {
+    const text = 'word '.repeat(600_000);
+
+    expect(() => service.chunkText(text)).toThrow(
+      'Document exceeds the maximum of 500000 tokens',
+    );
+  });
 });

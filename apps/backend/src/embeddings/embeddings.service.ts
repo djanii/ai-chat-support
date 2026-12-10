@@ -6,6 +6,7 @@ import OpenAI from 'openai';
 export class EmbeddingsService {
   private readonly openai: OpenAI;
   private readonly model: string;
+  private readonly batchSize = 100;
 
   constructor(private readonly configService: ConfigService) {
     this.openai = new OpenAI({
@@ -22,13 +23,23 @@ export class EmbeddingsService {
       return [];
     }
 
-    const response = await this.openai.embeddings.create({
-      model: this.model,
-      input: texts,
-    });
+    const embeddings: number[][] = [];
 
-    return response.data
-      .sort((a, b) => a.index - b.index)
-      .map((item) => item.embedding);
+    for (let start = 0; start < texts.length; start += this.batchSize) {
+      const batch = texts.slice(start, start + this.batchSize);
+
+      const response = await this.openai.embeddings.create({
+        model: this.model,
+        input: batch,
+      });
+
+      const batchEmbeddings = [...response.data]
+        .sort((a, b) => a.index - b.index)
+        .map((item) => item.embedding);
+
+      embeddings.push(...batchEmbeddings);
+    }
+
+    return embeddings;
   }
 }
