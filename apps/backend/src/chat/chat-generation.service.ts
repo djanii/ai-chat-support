@@ -1,4 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import {
+  Injectable,
+  BadGatewayException,
+  InternalServerErrorException,
+  ServiceUnavailableException,
+  HttpException,
+  HttpStatus,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
 
@@ -24,32 +31,33 @@ export class ChatGenerationService {
     question: string,
     context: string,
   ): Promise<GeneratedAnswer> {
-    const response = await this.openai.responses.create({
-      model: this.model,
-      text: {
-        format: {
-          type: 'json_schema',
-          name: 'generated_answer',
-          strict: true,
-          schema: {
-            type: 'object',
-            properties: {
-              answer: {
-                type: 'string',
-              },
-              citations: {
-                type: 'array',
-                items: {
+    const response = await this.openai.responses
+      .create({
+        model: this.model,
+        text: {
+          format: {
+            type: 'json_schema',
+            name: 'generated_answer',
+            strict: true,
+            schema: {
+              type: 'object',
+              properties: {
+                answer: {
                   type: 'string',
                 },
+                citations: {
+                  type: 'array',
+                  items: {
+                    type: 'string',
+                  },
+                },
               },
+              required: ['answer', 'citations'],
+              additionalProperties: false,
             },
-            required: ['answer', 'citations'],
-            additionalProperties: false,
           },
         },
-      },
-      instructions: `
+        instructions: `
         You are an AI assistant answering questions using provided reference material.
 
         Follow these rules:
@@ -64,16 +72,66 @@ export class ChatGenerationService {
         - Do not include citation labels inside the answer text.
         - If no sources support the answer, return an empty citations array.
       `,
-      input: `
+        input: `
         Question:
         ${question}
 
         Reference material:
         ${context}
       `,
-    });
+      })
+      .catch((error: unknown) => {
+        const status =
+          typeof error === 'object' &&
+          error !== null &&
+          'status' in error &&
+          typeof error.status === 'number'
+            ? error.status
+            : undefined;
 
-    const generatedAnswer: unknown = JSON.parse(response.output_text);
+        if (status === 429) {
+          throw new HttpException(
+            'The AI service is rate limited. Please try again later.',
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+
+        if (status === 401 || status === 403) {
+          throw new InternalServerErrorException(
+            'The AI service is not configured correctly.',
+          );
+        }
+
+        if (status !== undefined && status >= 500) {
+          throw new ServiceUnavailableException(
+            'The AI service is temporarily unavailable. Please try again later.',
+          );
+        }
+
+        if (
+          error instanceof Error &&
+          (error.name === 'APIConnectionError' ||
+            error.name === 'APIConnectionTimeoutError')
+        ) {
+          throw new ServiceUnavailableException(
+            'The AI service could not be reached. Please try again later.',
+          );
+        }
+
+        throw new BadGatewayException(
+          'The AI service could not process the request.',
+        );
+      });
+
+    let generatedAnswer: unknown;
+
+    try {
+      generatedAnswer = JSON.parse(response.output_text);
+    } catch {
+      throw new BadGatewayException(
+        'The AI service returned an invalid response.',
+      );
+    }
 
     if (
       typeof generatedAnswer !== 'object' ||
@@ -86,7 +144,9 @@ export class ChatGenerationService {
         (citation) => typeof citation === 'string',
       )
     ) {
-      throw new Error('OpenAI returned an invalid answer structure.');
+      throw new BadGatewayException(
+        'The AI service returned an invalid response.',
+      );
     }
 
     return generatedAnswer as GeneratedAnswer;

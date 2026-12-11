@@ -91,24 +91,99 @@ describe('ChatGenerationService', () => {
     expect(configService.getOrThrow).toHaveBeenCalledWith('OPENAI_CHAT_MODEL');
   });
 
-  it('should propagate errors from the OPENAI API', async () => {
-    const error = new Error('OpenAI API request failed');
-
-    createMock.mockRejectedValue(error);
+  it('should return a 503 when the OpenAI API cannot be reached', async () => {
+    createMock.mockRejectedValue(
+      Object.assign(new Error('Connection failed'), {
+        name: 'APIConnectionError',
+      }),
+    );
 
     await expect(
       service.generateAnswer('What is the answer?', '[S1] Reference material.'),
-    ).rejects.toThrow('OpenAI API request failed');
+    ).rejects.toMatchObject({
+      status: 503,
+      response: {
+        statusCode: 503,
+        message: 'The AI service could not be reached. Please try again later.',
+      },
+    });
   });
 
-  it('should reject invalid JSON returned by OpenAI', async () => {
+  it('should return 502 for unexpected errors', async () => {
+    createMock.mockRejectedValue(new Error('Unexpected error'));
+
+    await expect(
+      service.generateAnswer('Question?', 'Reference material.'),
+    ).rejects.toMatchObject({
+      status: 502,
+    });
+  });
+
+  it('should return 429 when OpenAI rate limits the request', async () => {
+    createMock.mockRejectedValue({ status: 429 });
+
+    await expect(
+      service.generateAnswer('Question?', 'Reference material.'),
+    ).rejects.toMatchObject({
+      status: 429,
+    });
+  });
+
+  it('should return 500 when OpenAI authentication fails', async () => {
+    createMock.mockRejectedValue({ status: 401 });
+
+    await expect(
+      service.generateAnswer('Question?', 'Reference material.'),
+    ).rejects.toMatchObject({
+      status: 500,
+    });
+  });
+
+  it('should return 503 when OpenAI has a server error', async () => {
+    createMock.mockRejectedValue({ status: 500 });
+
+    await expect(
+      service.generateAnswer('Question?', 'Reference material.'),
+    ).rejects.toMatchObject({
+      status: 503,
+    });
+  });
+
+  it('should return 502 for other OpenAI API errors', async () => {
+    createMock.mockRejectedValue({ status: 400 });
+
+    await expect(
+      service.generateAnswer('Question?', 'Reference material.'),
+    ).rejects.toMatchObject({
+      status: 502,
+    });
+  });
+
+  it('should return 502 when OpenAI returns invalid JSON', async () => {
     createMock.mockResolvedValue({
       output_text: 'This is not valid JSON',
     });
 
     await expect(
-      service.generateAnswer('What is the answer?', '[S1] Reference material.'),
-    ).rejects.toThrow();
+      service.generateAnswer('Question?', 'Reference material.'),
+    ).rejects.toMatchObject({
+      status: 502,
+    });
+  });
+
+  it('should return 502 when OpenAI returns an invalid answer structure', async () => {
+    createMock.mockResolvedValue({
+      output_text: JSON.stringify({
+        answer: 42,
+        citations: ['S1'],
+      }),
+    });
+
+    await expect(
+      service.generateAnswer('Question?', 'Reference material.'),
+    ).rejects.toMatchObject({
+      status: 502,
+    });
   });
 
   it('should return an empty citations array when context is insufficient', async () => {

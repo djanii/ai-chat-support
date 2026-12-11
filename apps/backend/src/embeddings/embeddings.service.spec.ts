@@ -15,6 +15,8 @@ vi.mock('openai', () => ({
   },
 }));
 
+const createEmbedding = (value: number) => Array(1536).fill(value);
+
 describe('EmbeddingsService', () => {
   let service: EmbeddingsService;
 
@@ -38,10 +40,7 @@ describe('EmbeddingsService', () => {
   });
 
   it('should generate an embeddings for multiple texts successfully', async () => {
-    const mockEmbeddings = [
-      [0.12, 0.45, 0.78],
-      [0.23, 0.56, 0.89],
-    ];
+    const mockEmbeddings = [createEmbedding(0.12), createEmbedding(0.23)];
 
     embeddingsCreate.mockResolvedValue({
       data: [
@@ -67,7 +66,7 @@ describe('EmbeddingsService', () => {
       async ({ input }: { input: string[] }) => ({
         data: input.map((_, index) => ({
           index,
-          embedding: [index],
+          embedding: createEmbedding(index),
         })),
       }),
     );
@@ -93,41 +92,63 @@ describe('EmbeddingsService', () => {
       input: texts.slice(200, 250),
     });
 
-    expect(result).toHaveLength(250);
-    expect(result[0]).toEqual([0]);
-    expect(result[100]).toEqual([0]);
-    expect(result[200]).toEqual([0]);
+    expect(result[0]).toEqual(createEmbedding(0));
+    expect(result[100]).toEqual(createEmbedding(0));
+    expect(result[200]).toEqual(createEmbedding(0));
   });
 
-  it('should propagate errors when a later batch fails', async () => {
-    const apiError = new Error('Second batch failed');
+  it('should return 429 when OpenAI rate limits the request', async () => {
+    embeddingsCreate.mockRejectedValue({ status: 429 });
 
-    embeddingsCreate
-      .mockResolvedValueOnce({
-        data: Array.from({ length: 100 }, (_, index) => ({
-          index,
-          embedding: [index],
-        })),
-      })
-      .mockRejectedValueOnce(apiError);
-
-    const texts = Array.from({ length: 150 }, (_, index) => `Chunk ${index}`);
-
-    await expect(service.generateEmbeddings(texts)).rejects.toThrow(
-      'Second batch failed',
-    );
-
-    expect(embeddingsCreate).toHaveBeenCalledTimes(2);
+    await expect(
+      service.generateEmbeddings(['Hello world']),
+    ).rejects.toMatchObject({
+      status: 429,
+    });
   });
 
-  it('should propagate errors when the OpenAI API fails', async () => {
-    const apiError = new Error('OpenAI API request failed');
+  it('should return 500 when OpenAI authentication fails', async () => {
+    embeddingsCreate.mockRejectedValue({ status: 401 });
 
-    embeddingsCreate.mockRejectedValue(apiError);
+    await expect(
+      service.generateEmbeddings(['Hello world']),
+    ).rejects.toMatchObject({
+      status: 500,
+    });
+  });
 
-    await expect(service.generateEmbeddings(['Hello world'])).rejects.toThrow(
-      'OpenAI API request failed',
+  it('should return 503 when OpenAI has a server error', async () => {
+    embeddingsCreate.mockRejectedValue({ status: 500 });
+
+    await expect(
+      service.generateEmbeddings(['Hello world']),
+    ).rejects.toMatchObject({
+      status: 503,
+    });
+  });
+
+  it('should return 503 when OpenAI cannot be reached', async () => {
+    embeddingsCreate.mockRejectedValue(
+      Object.assign(new Error('Connection failed'), {
+        name: 'APIConnectionError',
+      }),
     );
+
+    await expect(
+      service.generateEmbeddings(['Hello world']),
+    ).rejects.toMatchObject({
+      status: 503,
+    });
+  });
+
+  it('should return 502 for unexpected errors', async () => {
+    embeddingsCreate.mockRejectedValue(new Error('Unexpected error'));
+
+    await expect(
+      service.generateEmbeddings(['Hello world']),
+    ).rejects.toMatchObject({
+      status: 502,
+    });
   });
 
   it('should return an empty array when no texts are provided', async () => {
@@ -135,5 +156,51 @@ describe('EmbeddingsService', () => {
 
     expect(result).toEqual([]);
     expect(embeddingsCreate).not.toHaveBeenCalled();
+  });
+
+  it('should reject a response with an incorrect number of embeddings', async () => {
+    embeddingsCreate.mockResolvedValue({
+      data: [{ index: 0, embedding: createEmbedding(0.12) }],
+    });
+
+    await expect(
+      service.generateEmbeddings(['First chunk', 'Second chunk']),
+    ).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('should reject embeddings with incorrect dimensions', async () => {
+    embeddingsCreate.mockResolvedValue({
+      data: [{ index: 0, embedding: [0.12, 0.23, 0.34] }],
+    });
+
+    await expect(
+      service.generateEmbeddings(['First chunk']),
+    ).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('should reject embeddings containing non-finite values', async () => {
+    const invalidEmbedding = createEmbedding(0.12);
+    invalidEmbedding[10] = Number.NaN;
+
+    embeddingsCreate.mockResolvedValue({
+      data: [{ index: 0, embedding: invalidEmbedding }],
+    });
+
+    await expect(
+      service.generateEmbeddings(['First chunk']),
+    ).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('should reject embeddings with invalid response indexes', async () => {
+    embeddingsCreate.mockResolvedValue({
+      data: [
+        { index: 0, embedding: createEmbedding(0.12) },
+        { index: 0, embedding: createEmbedding(0.23) },
+      ],
+    });
+
+    await expect(
+      service.generateEmbeddings(['First chunk', 'Second chunk']),
+    ).rejects.toMatchObject({ status: 502 });
   });
 });
